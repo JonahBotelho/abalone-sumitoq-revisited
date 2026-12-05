@@ -1,219 +1,221 @@
-/* Computes heuristic feature scores for the native minimax evaluator. */
+/* Computes the native evaluation in the original feature order. */
 #include "common.h"
 
-/* Sums squared distances from the board center for a list of marbles. */
+typedef struct {
+    uint64_t pair_targets[3];
+    uint64_t triple_targets[3];
+    uint64_t push_targets;
+    int pairs;
+    int triples;
+    int largest_cluster;
+    int stable;
+} ColorProfile;
+
+#define PROFILE_CACHE_SIZE 2048
+#define SCORE_CACHE_SIZE 8192
+
+typedef struct {
+    uint64_t friendly;
+    ColorProfile profile;
+} ProfileEntry;
+
+typedef struct {
+    uint64_t key;
+    double score;
+    uint8_t push_sides;
+} ScoreEntry;
+
+struct EvalCache {
+    ProfileEntry profiles[PROFILE_CACHE_SIZE];
+    ScoreEntry scores[SCORE_CACHE_SIZE];
+};
+
 static int
-sum_squared_center_distance(const uint8_t *marbles, int count)
+largest_component(uint64_t friendly)
 {
-    int total = 0;
-    int marble_idx;
-    for (marble_idx = 0; marble_idx < count; ++marble_idx) {
-        int row_delta = (int) g_rows[marbles[marble_idx]] - 4;
-        int col_delta = (int) g_cols[marbles[marble_idx]] - 5;
-        int dist;
-        if ((row_delta >= 0 && col_delta >= 0) || (row_delta <= 0 && col_delta <= 0)) {
-            dist = abs(row_delta) > abs(col_delta) ? abs(row_delta) : abs(col_delta);
-        } else {
-            dist = abs(row_delta) + abs(col_delta);
+    int largest = 0;
+    while (friendly != 0) {
+        uint64_t frontier = friendly & (0ULL - friendly);
+        int size = 0;
+        do {
+            uint64_t neighbors = 0;
+            friendly &= ~frontier;
+            do {
+                unsigned int index = first_set_bit(frontier);
+                neighbors |= g_adj_masks[index];
+                frontier &= frontier - 1;
+                ++size;
+            } while (frontier != 0);
+            frontier = neighbors & friendly;
+        } while (frontier != 0);
+        if (size > largest) {
+            largest = size;
         }
-        total += dist * dist;
     }
+    return largest;
+}
+
+/* Each bit position holds a separate three-bit counter of incoming targets. */
+static void
+add_target_plane(uint64_t planes[3], uint64_t targets)
+{
+    uint64_t carry = planes[0] & targets;
+    planes[0] ^= targets;
+    planes[2] ^= planes[1] & carry;
+    planes[1] ^= carry;
+}
+
+static void
+add_friendly_neighbors(uint64_t contacts, uint64_t *seen, uint64_t *stable)
+{
+    *stable |= *seen & contacts;
+    *seen |= contacts;
+}
+
+static ColorProfile
+compute_profile(uint64_t friendly)
+{
+    ColorProfile profile = {0};
+    uint64_t seen = 0;
+    uint64_t stable = 0;
+    int axis;
+    for (axis = 0; axis < 3; ++axis) {
+        uint8_t forward = POSITIVE_DIRS[axis];
+        uint8_t backward = OPPOSITE_DIR[forward];
+        uint64_t pair_end = shift_bits(friendly, forward) & friendly;
+        uint64_t pair_start = shift_bits(pair_end, backward);
+        uint64_t triple_end = shift_bits(pair_end, forward) & pair_end;
+        uint64_t triple_start = shift_bits(shift_bits(triple_end, backward), backward);
+        uint64_t forward_pair_target = shift_bits(pair_end, forward);
+        uint64_t backward_pair_target = shift_bits(pair_start, backward);
+
+        profile.pairs += popcount_bits(pair_end);
+        profile.triples += popcount_bits(triple_end);
+        add_friendly_neighbors(pair_end, &seen, &stable);
+        add_friendly_neighbors(pair_start, &seen, &stable);
+        add_target_plane(profile.pair_targets, forward_pair_target);
+        add_target_plane(profile.pair_targets, backward_pair_target);
+        add_target_plane(profile.triple_targets, shift_bits(triple_end, forward));
+        add_target_plane(profile.triple_targets, shift_bits(triple_start, backward));
+        profile.push_targets |= forward_pair_target | backward_pair_target;
+    }
+    profile.largest_cluster = largest_component(friendly);
+    profile.stable = popcount_bits(stable);
+    return profile;
+}
+
+static int
+count_targets(const uint64_t planes[3], uint64_t opposing)
+{
+    return popcount_bits(planes[0] & opposing) +
+        2 * popcount_bits(planes[1] & opposing) +
+        4 * popcount_bits(planes[2] & opposing);
+}
+
+static int
+push_pressure(const ColorProfile *profile, uint64_t opposing)
+{
+    if ((profile->push_targets & opposing) == 0) {
+        return 0;
+    }
+    return 2 * count_targets(profile->pair_targets, opposing) +
+        3 * count_targets(profile->triple_targets, opposing);
+}
+
+static double
+score_profiles(
+    const BoardState *board,
+    int player,
+    int opponent,
+    const double *weights,
+    const ColorProfile *friendly,
+    const ColorProfile *enemy
+)
+{
+    uint32_t player_features = board->feature_totals[player];
+    uint32_t opponent_features = board->feature_totals[opponent];
+    int pair_difference = friendly->pairs - enemy->pairs;
+    int cohesion = 2 * pair_difference;
+    double total = 0.0;
+    total += weights[0] * (board->counts[player] - board->counts[opponent]);
+    total += weights[1] * ((int) (opponent_features >> FEATURE_CENTER_SHIFT) -
+                           (int) (player_features >> FEATURE_CENTER_SHIFT));
+    total += weights[2] * cohesion;
+    total += weights[3] * (friendly->largest_cluster - enemy->largest_cluster);
+    total += weights[4] * ((int) ((opponent_features >> FEATURE_EDGE_SHIFT) & 255) -
+                           (int) ((player_features >> FEATURE_EDGE_SHIFT) & 255));
+    total += weights[5] * (2 * pair_difference + 6 * (friendly->triples - enemy->triples));
+    total += weights[6] * (push_pressure(friendly, board->bits[opponent]) -
+                           push_pressure(enemy, board->bits[player]));
+    total += weights[7] * ((int) (player_features & 511) - (int) (opponent_features & 511) - cohesion);
+    total += weights[8] * (friendly->stable - enemy->stable);
     return total;
 }
 
-/* Measures connectivity, component size, and local support for one side. */
-static void
-compute_structure_profile(uint64_t player_bits, int *adjacency, int *largest_cluster_size, int *stable_count)
-{
-    uint64_t visited = 0;
-    int cell_idx;
-    *adjacency = 0;
-    *largest_cluster_size = 0;
-    *stable_count = 0;
-
-    for (cell_idx = 0; cell_idx < CELL_COUNT; ++cell_idx) {
-        uint64_t bit = bit_for((uint8_t) cell_idx);
-        int component_size = 0;
-        uint8_t queue[14];
-        int head = 0;
-        int tail = 0;
-        if (!(player_bits & bit) || (visited & bit)) {
-            continue;
-        }
-
-        queue[tail++] = (uint8_t) cell_idx;
-        visited |= bit;
-
-        while (head < tail) {
-            uint8_t current_cell = queue[head++];
-            int friendly_neighbors = 0;
-            int direction_idx;
-            component_size += 1;
-
-            for (direction_idx = 0; direction_idx < DIR_COUNT; ++direction_idx) {
-                uint8_t neighbor = g_neighbors[current_cell][direction_idx];
-                if (neighbor == INVALID_INDEX) {
-                    continue;
-                }
-                if (!(player_bits & bit_for(neighbor))) {
-                    continue;
-                }
-                *adjacency += 1;
-                friendly_neighbors += 1;
-                if (!(visited & bit_for(neighbor))) {
-                    visited |= bit_for(neighbor);
-                    queue[tail++] = neighbor;
-                }
-            }
-
-            if (friendly_neighbors >= 2) {
-                *stable_count += 1;
-            }
-        }
-
-        if (component_size > *largest_cluster_size) {
-            *largest_cluster_size = component_size;
-        }
-    }
-}
-
-/* Accumulates precomputed edge danger and pressure values for a marble list. */
-static void
-accumulate_edge_profile(const uint8_t *marbles, int count, int *risk_points, int *pressure_points)
-{
-    int marble_idx;
-    *risk_points = 0;
-    *pressure_points = 0;
-    for (marble_idx = 0; marble_idx < count; ++marble_idx) {
-        *risk_points += g_edge_risk[marbles[marble_idx]];
-        *pressure_points += g_edge_pressure[marbles[marble_idx]];
-    }
-}
-
-/* Rewards aligned pairs and triples that create stronger formations. */
-static int
-score_formations(uint64_t player_bits)
-{
-    int cell_idx;
-    int score = 0;
-    for (cell_idx = 0; cell_idx < CELL_COUNT; ++cell_idx) {
-        int direction_idx;
-        if (!(player_bits & bit_for((uint8_t) cell_idx))) {
-            continue;
-        }
-        for (direction_idx = 0; direction_idx < DIR_COUNT; ++direction_idx) {
-            uint8_t neighbor1 = g_neighbors[cell_idx][direction_idx];
-            if (neighbor1 == INVALID_INDEX || !(player_bits & bit_for(neighbor1))) {
-                continue;
-            }
-            score += 1;
-            {
-                uint8_t neighbor2 = g_neighbors[neighbor1][direction_idx];
-                if (neighbor2 != INVALID_INDEX && (player_bits & bit_for(neighbor2))) {
-                    score += 3;
-                }
-            }
-        }
-    }
-    return score;
-}
-
-/* Counts immediate and stronger multi-marble push threats. */
-static int
-score_push_pressure(uint64_t player_bits, uint64_t opponent_bits)
-{
-    int cell_idx;
-    int score = 0;
-    for (cell_idx = 0; cell_idx < CELL_COUNT; ++cell_idx) {
-        int direction_idx;
-        if (!(player_bits & bit_for((uint8_t) cell_idx))) {
-            continue;
-        }
-        for (direction_idx = 0; direction_idx < DIR_COUNT; ++direction_idx) {
-            uint8_t neighbor1 = g_neighbors[cell_idx][direction_idx];
-            uint8_t neighbor2;
-            if (neighbor1 == INVALID_INDEX || !(player_bits & bit_for(neighbor1))) {
-                continue;
-            }
-            neighbor2 = g_neighbors[neighbor1][direction_idx];
-            if (neighbor2 != INVALID_INDEX && (opponent_bits & bit_for(neighbor2))) {
-                score += 2;
-            } else if (neighbor2 != INVALID_INDEX && (player_bits & bit_for(neighbor2))) {
-                uint8_t neighbor3 = g_neighbors[neighbor2][direction_idx];
-                if (neighbor3 != INVALID_INDEX && (opponent_bits & bit_for(neighbor3))) {
-                    score += 3;
-                }
-            }
-        }
-    }
-    return score;
-}
-
-/* Counts open neighboring cells as a simple mobility estimate. */
-static int
-score_mobility(uint64_t player_bits, uint64_t opponent_bits)
-{
-    uint64_t occupied = player_bits | opponent_bits;
-    int cell_idx;
-    int score = 0;
-    for (cell_idx = 0; cell_idx < CELL_COUNT; ++cell_idx) {
-        int direction_idx;
-        if (!(player_bits & bit_for((uint8_t) cell_idx))) {
-            continue;
-        }
-        for (direction_idx = 0; direction_idx < DIR_COUNT; ++direction_idx) {
-            uint8_t neighbor = g_neighbors[cell_idx][direction_idx];
-            if (neighbor != INVALID_INDEX && !(occupied & bit_for(neighbor))) {
-                score += 1;
-            }
-        }
-    }
-    return score;
-}
-
-/* Evaluates a board by combining the weighted feature differences for both sides. */
 double
 evaluate_weighted_native(const BoardState *board, int player, const double *weights)
 {
     int opponent = player == BLACK ? WHITE : BLACK;
-    uint8_t player_marbles[14];
-    uint8_t opponent_marbles[14];
-    int player_count = list_marbles(board, player, player_marbles);
-    int opponent_count = list_marbles(board, opponent, opponent_marbles);
-    int player_adjacency;
-    int opponent_adjacency;
-    int player_cluster;
-    int opponent_cluster;
-    int player_stability;
-    int opponent_stability;
-    int player_risk;
-    int opponent_risk;
-    int player_pressure;
-    int opponent_pressure;
-    double total = 0.0;
+    ColorProfile friendly = compute_profile(board->bits[player]);
+    ColorProfile enemy = compute_profile(board->bits[opponent]);
+    return score_profiles(board, player, opponent, weights, &friendly, &enemy);
+}
 
-    compute_structure_profile(board->bits[player], &player_adjacency, &player_cluster, &player_stability);
-    compute_structure_profile(board->bits[opponent], &opponent_adjacency, &opponent_cluster, &opponent_stability);
-    accumulate_edge_profile(player_marbles, player_count, &player_risk, &player_pressure);
-    accumulate_edge_profile(opponent_marbles, opponent_count, &opponent_risk, &opponent_pressure);
+static ColorProfile
+cached_profile(EvalCache *cache, uint64_t friendly)
+{
+    if (cache != NULL) {
+        unsigned int index = (unsigned int) ((friendly * 0x9E3779B97F4A7C15ULL) >> 53);
+        ProfileEntry *entry = &cache->profiles[index];
+        if (entry->friendly != friendly) {
+            entry->friendly = friendly;
+            entry->profile = compute_profile(friendly);
+        }
+        return entry->profile;
+    }
+    return compute_profile(friendly);
+}
 
-    total += weights[0] * (double) (player_count - opponent_count);
-    total += weights[1] * (double) (
-        sum_squared_center_distance(opponent_marbles, opponent_count) -
-        sum_squared_center_distance(player_marbles, player_count)
-    );
-    total += weights[2] * (double) (player_adjacency - opponent_adjacency);
-    total += weights[3] * (double) (player_cluster - opponent_cluster);
-    total += weights[4] * (double) ((opponent_risk + opponent_pressure) - (player_risk + player_pressure));
-    total += weights[5] * (double) (score_formations(board->bits[player]) - score_formations(board->bits[opponent]));
-    total += weights[6] * (double) (
-        score_push_pressure(board->bits[player], board->bits[opponent]) -
-        score_push_pressure(board->bits[opponent], board->bits[player])
-    );
-    total += weights[7] * (double) (
-        score_mobility(board->bits[player], board->bits[opponent]) -
-        score_mobility(board->bits[opponent], board->bits[player])
-    );
-    total += weights[8] * (double) (player_stability - opponent_stability);
-    return total;
+/* A context keeps a fixed root side and weight vector throughout the search. */
+double
+evaluate_cached(const BoardState *board, int player, SearchContext *ctx, uint8_t *push_sides)
+{
+    uint64_t key = board->zhash;
+    int opponent = player == BLACK ? WHITE : BLACK;
+    ColorProfile friendly;
+    ColorProfile enemy;
+    ScoreEntry *entry = NULL;
+    uint8_t sides = 0;
+    double score;
+    if (ctx->eval_cache == NULL) {
+        ctx->eval_cache = (EvalCache *) calloc(1, sizeof(EvalCache));
+    }
+    if (key != 0 && ctx->eval_cache != NULL) {
+        entry = &ctx->eval_cache->scores[(key ^ (key >> 32)) & (SCORE_CACHE_SIZE - 1)];
+        if (entry->key == key) {
+            if (push_sides != NULL) {
+                *push_sides = entry->push_sides;
+            }
+            return entry->score;
+        }
+    }
+
+    friendly = cached_profile(ctx->eval_cache, board->bits[player]);
+    enemy = cached_profile(ctx->eval_cache, board->bits[opponent]);
+    if (friendly.push_targets & board->bits[opponent]) {
+        sides |= (uint8_t) (1U << player);
+    }
+    if (enemy.push_targets & board->bits[player]) {
+        sides |= (uint8_t) (1U << opponent);
+    }
+    score = score_profiles(board, player, opponent, ctx->weights, &friendly, &enemy);
+    if (entry != NULL) {
+        entry->key = key;
+        entry->score = score;
+        entry->push_sides = sides;
+    }
+    if (push_sides != NULL) {
+        *push_sides = sides;
+    }
+    return score;
 }

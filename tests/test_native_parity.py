@@ -4,7 +4,7 @@ from abalone import native
 from abalone.ai.heuristics import DEFAULT_WEIGHTS, evaluate_with_weights
 from abalone.ai.minimax import search_best_move
 from abalone.ai.types import AgentConfig
-from abalone.game.board import BLACK, WHITE, Board
+from abalone.game.board import BLACK, WHITE, Board, str_to_pos
 from abalone.players.registry import get_agent
 from abalone.state_space import generate_legal_moves
 
@@ -92,7 +92,7 @@ EXPECTED_EVALUATIONS = {
 }
 
 EXPECTED_SEARCHES = {
-    ("standard", BLACK, "default", 2): {
+    ("standard", BLACK, "baseline-balanced", 2): {
         "move": "3:a1d4",
         "score": -535.0,
         "completed_depth": 2,
@@ -115,6 +115,51 @@ EXPECTED_SEARCHES = {
 
 @unittest.skipUnless(native.is_available(), "native extension not built")
 class NativeRegressionTests(unittest.TestCase):
+    def test_three_on_two_push_ejects_outer_marble(self):
+        board = Board()
+        board.clear()
+        for player, cells in (
+            (BLACK, "a1 a2 a3 a4 a5 b1 e5 e6 e7"),
+            (WHITE, "e8 e9 h8 h9 i5 i6 i7 i8 i9"),
+        ):
+            for cell in cells.split():
+                board.cells[str_to_pos(cell)] = player
+        board.recompute_zhash()
+
+        features = [
+            native.evaluate_weighted(board, BLACK, [float(index == active) for index in range(9)])
+            for active in range(9)
+        ]
+        self.assertEqual(features, [0, 29, -4, -1, 5, 2, 3, 7, -1])
+        result = native.search_weighted(
+            board, BLACK, [0.0] * 9, depth=2, max_quiescence_depth=2,
+            time_budget_ms=None, remaining_game_moves=None, tie_break="lexicographic",
+            avoid_move=None, root_candidate_limit=0,
+        )
+        self.assertEqual(result["move"].to_notation(), "3:e5e8")
+        self.assertEqual(result["score"], 1_000_000_001.0)
+        self.assertEqual(result["completed_depth"], 2)
+        board.apply_move(result["move"], BLACK)
+        self.assertEqual(board.score[BLACK], 1)
+        self.assertEqual(board.cells[str_to_pos("e8")], BLACK)
+        self.assertEqual(board.cells[str_to_pos("e9")], WHITE)
+
+    def test_parallel_search_preserves_both_tie_breaks(self):
+        board = Board()
+        board.setup_standard()
+        for policy in ("first", "lexicographic"):
+            with self.subTest(policy=policy):
+                options = dict(
+                    depth=3, max_quiescence_depth=2, time_budget_ms=None,
+                    remaining_game_moves=None, tie_break=policy,
+                    avoid_move=None, root_candidate_limit=0,
+                )
+                parallel = native.search_weighted(board, BLACK, [0.0] * 9, **options)
+                serial = native._search_weighted_serial(board, BLACK, [0.0] * 9, **options)
+                self.assertEqual(parallel["move"], serial["move"])
+                self.assertEqual(parallel["score"], 0.0)
+                self.assertEqual(parallel["completed_depth"], 3)
+
     def test_native_move_generation_matches_regression_fixtures(self):
         for (layout, player), expected in EXPECTED_MOVES.items():
             board = Board()

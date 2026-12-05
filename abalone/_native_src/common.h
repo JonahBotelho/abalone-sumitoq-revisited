@@ -6,6 +6,9 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _MSC_VER
+#include <intrin.h>
+#endif
 
 #define CELL_COUNT 61
 #define DIR_COUNT 6
@@ -13,6 +16,9 @@
 #define MAX_MOVES 256
 #define INVALID_INDEX 255
 #define TERMINAL_SCORE 1000000000.0
+#define MOVE_CATALOG_CAPACITY (1 + CELL_COUNT * (DIR_COUNT * 3 + 3 * 2 * 4))
+#define FEATURE_EDGE_SHIFT 9
+#define FEATURE_CENTER_SHIFT 17
 
 #define EMPTY 0
 #define BLACK 1
@@ -32,22 +38,29 @@ extern const uint8_t REFERENCE_DIRS[DIR_COUNT];
 extern const uint8_t POSITIVE_DIRS[3];
 extern const uint8_t DIR_NAME_RANK[DIR_COUNT];
 
-extern int g_tables_ready;
 extern int8_t g_pos_index[9][10];
 extern uint8_t g_rows[CELL_COUNT];
 extern uint8_t g_cols[CELL_COUNT];
 extern uint8_t g_neighbors[CELL_COUNT][DIR_COUNT];
+extern uint8_t g_bit_index[CELL_COUNT];
+extern uint8_t g_cell_index[CELL_COUNT];
+extern const uint8_t g_shift_distance[DIR_COUNT];
+extern uint64_t g_shift_sources[DIR_COUNT][2];
 extern uint64_t g_adj_masks[CELL_COUNT];
 extern uint8_t g_edge_risk[CELL_COUNT];
 extern uint8_t g_edge_pressure[CELL_COUNT];
 extern uint64_t g_zobrist[CELL_COUNT][3];
 extern uint64_t g_side_zobrist[3];
+extern uint32_t g_cell_features[CELL_COUNT];
 
 typedef struct {
     uint8_t cells[CELL_COUNT];
     uint64_t bits[3];
+    uint32_t feature_totals[3];
     int scores[3];
     uint64_t zhash;
+    uint8_t counts[3];
+    uint8_t winners;
 } BoardState;
 
 typedef struct {
@@ -62,7 +75,22 @@ typedef struct {
     uint8_t order_inline_flag;
     uint8_t order_pos2;
     uint8_t order_dir_rank;
+    uint16_t id;
 } NativeMove;
+
+typedef struct {
+    NativeMove move;
+    uint64_t sources;
+    uint64_t destinations;
+    uint64_t hash_delta[3];
+    uint32_t feature_delta;
+    int16_t center_gain;
+    uint8_t destination_indices[3];
+} MoveEffect;
+
+extern MoveEffect g_move_catalog[MOVE_CATALOG_CAPACITY];
+extern uint16_t g_inline_ids[CELL_COUNT][DIR_COUNT][3];
+extern uint16_t g_broadside_ids[CELL_COUNT][3][2][DIR_COUNT];
 
 typedef struct {
     NativeMove move;
@@ -73,8 +101,8 @@ typedef struct {
 typedef struct {
     uint64_t key;
     double value;
-    NativeMove move;
     int depth;
+    uint16_t move_id;
     uint8_t flag;
     uint8_t used;
 } TTEntry;
@@ -85,14 +113,19 @@ typedef struct {
     size_t size;
 } TTTable;
 
+typedef struct EvalCache EvalCache;
+
 typedef struct {
     double weights[FEATURE_COUNT];
     int tie_break_lexicographic;
     double deadline_at;
     TTTable tt;
+    EvalCache *eval_cache;
+    unsigned int deadline_polls;
+    int parallel;
+    int16_t history[3][MOVE_CATALOG_CAPACITY];
     const TTTable *tt_seed;
-    const uint64_t *shared_root_alpha_bits;
-    double root_alpha_floor;
+    const volatile int32_t *stop_signal;
     NativeMove killer_moves[64];
 } SearchContext;
 
@@ -108,6 +141,7 @@ typedef struct {
 } SearchResultNative;
 
 void init_tables(void);
+int popcount_bits(uint64_t bits);
 double monotonic_seconds(void);
 int dir_index_from_delta(int dr, int dc);
 void move_clear(NativeMove *move);
@@ -123,16 +157,19 @@ int prefer_by_tie_break(
 );
 int board_init(BoardState *board, const uint8_t *cells, int black_score, int white_score);
 void board_set_cell(BoardState *board, uint8_t idx, uint8_t color);
-int list_marbles(const BoardState *board, int player, uint8_t *marbles);
 int generate_legal_moves_native(const BoardState *board, int player, NativeMove *moves);
+int generate_push_moves_native(const BoardState *board, int player, NativeMove *moves);
 double evaluate_weighted_native(const BoardState *board, int player, const double *weights);
+double evaluate_cached(const BoardState *board, int player, SearchContext *ctx, uint8_t *push_sides);
+int is_catalog_move_legal(const BoardState *board, int player, const NativeMove *move);
 void order_moves(
     const BoardState *board,
     int player,
     NativeMove *moves,
     int count,
     const NativeMove *tt_move,
-    const NativeMove *killer_move
+    const NativeMove *killer_move,
+    const int16_t *history
 );
 void apply_move_native(BoardState *board, const NativeMove *move, int player);
 int search_weighted_native(
@@ -171,7 +208,46 @@ int debug_resolve_root_worker_count(int legal_count, unsigned int cpu_count);
 static inline uint64_t
 bit_for(uint8_t idx)
 {
-    return 1ULL << idx;
+    return 1ULL << g_bit_index[idx];
+}
+
+/* Shifts only sources whose neighbor exists in the requested direction. */
+static inline uint64_t
+shift_bits(uint64_t bits, uint8_t dir)
+{
+    unsigned int distance = g_shift_distance[dir];
+    return ((bits & g_shift_sources[dir][0]) << distance) |
+        ((bits & g_shift_sources[dir][1]) >> (CELL_COUNT - distance));
+}
+
+/* Returns the index of the lowest set bit in a nonzero bitboard. */
+static inline unsigned int
+first_set_bit(uint64_t bits)
+{
+#if defined(_MSC_VER) && defined(_M_X64)
+    unsigned long index;
+    _BitScanForward64(&index, bits);
+    return (unsigned int) index;
+#elif defined(__GNUC__) || defined(__clang__)
+    return (unsigned int) __builtin_ctzll(bits);
+#else
+    unsigned int index = 0;
+    while ((bits & 1) == 0) {
+        ++index;
+        bits >>= 1;
+    }
+    return index;
+#endif
+}
+
+/* Updates the winner mask from capture counts and the surviving opponent count. */
+static inline void
+board_update_winner(BoardState *board, int player)
+{
+    int opponent = player == BLACK ? WHITE : BLACK;
+    if (board->scores[player] >= 6 || board->counts[opponent] <= 8) {
+        board->winners |= (uint8_t) (1U << player);
+    }
 }
 
 /* Reports whether either player has already reached the capture win condition. */

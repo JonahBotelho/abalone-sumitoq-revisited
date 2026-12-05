@@ -15,19 +15,30 @@ const uint8_t REFERENCE_DIRS[DIR_COUNT] = {4, 0, 3, 5, 1, 2};
 const uint8_t POSITIVE_DIRS[3] = {0, 2, 4};
 const uint8_t DIR_NAME_RANK[DIR_COUNT] = {0, 5, 2, 3, 1, 4};
 
-int g_tables_ready = 0;
 int8_t g_pos_index[9][10];
 uint8_t g_rows[CELL_COUNT];
 uint8_t g_cols[CELL_COUNT];
 uint8_t g_neighbors[CELL_COUNT][DIR_COUNT];
+uint8_t g_bit_index[CELL_COUNT];
+uint8_t g_cell_index[CELL_COUNT];
+const uint8_t g_shift_distance[DIR_COUNT] = {1, 60, 13, 48, 14, 47};
+uint64_t g_shift_sources[DIR_COUNT][2];
 uint64_t g_adj_masks[CELL_COUNT];
 uint8_t g_edge_risk[CELL_COUNT];
 uint8_t g_edge_pressure[CELL_COUNT];
 uint64_t g_zobrist[CELL_COUNT][3];
 uint64_t g_side_zobrist[3];
+uint32_t g_cell_features[CELL_COUNT];
+MoveEffect g_move_catalog[MOVE_CATALOG_CAPACITY];
+uint16_t g_inline_ids[CELL_COUNT][DIR_COUNT][3];
+uint16_t g_broadside_ids[CELL_COUNT][3][2][DIR_COUNT];
 
 #ifdef _WIN32
 static INIT_ONCE g_tables_once = INIT_ONCE_STATIC_INIT;
+static LARGE_INTEGER g_timer_frequency;
+#if defined(_MSC_VER) && defined(_M_X64)
+static int g_has_popcnt;
+#endif
 #else
 static pthread_once_t g_tables_once = PTHREAD_ONCE_INIT;
 #endif
@@ -40,6 +51,83 @@ next_splitmix64(uint64_t *generator_state)
     mixed = (mixed ^ (mixed >> 30)) * 0xBF58476D1CE4E5B9ULL;
     mixed = (mixed ^ (mixed >> 27)) * 0x94D049BB133111EBULL;
     return mixed ^ (mixed >> 31);
+}
+
+/* Registers a move whose source group and destinations depend only on geometry. */
+static uint16_t
+catalog_move(uint16_t id, const uint8_t *group, int count, uint8_t dir)
+{
+    MoveEffect *effect = &g_move_catalog[id];
+    uint8_t canonical[3];
+    int index;
+    for (index = 0; index < count; ++index) {
+        uint8_t source = group[index];
+        uint8_t destination = g_neighbors[source][dir];
+        if (destination == INVALID_INDEX) {
+            return 0;
+        }
+        canonical[index] = source;
+    }
+    canonicalize_indices(canonical, count);
+    build_move(canonical, count, dir, &effect->move);
+    effect->move.id = id;
+    for (index = 0; index < count; ++index) {
+        uint8_t source = canonical[index];
+        uint8_t destination = g_neighbors[source][dir];
+        effect->sources |= bit_for(source);
+        effect->destinations |= bit_for(destination);
+        effect->destination_indices[index] = destination;
+        effect->hash_delta[BLACK] ^= g_zobrist[source][BLACK] ^ g_zobrist[destination][BLACK];
+        effect->hash_delta[WHITE] ^= g_zobrist[source][WHITE] ^ g_zobrist[destination][WHITE];
+        effect->feature_delta += g_cell_features[destination] - g_cell_features[source];
+        effect->center_gain += (int) (g_cell_features[source] >> FEATURE_CENTER_SHIFT) -
+            (int) (g_cell_features[destination] >> FEATURE_CENTER_SHIFT);
+    }
+    return id;
+}
+
+static void
+init_move_catalog(void)
+{
+    uint16_t next_id = 1;
+    int cell;
+    for (cell = 0; cell < CELL_COUNT; ++cell) {
+        uint8_t dir;
+        int axis;
+        for (dir = 0; dir < DIR_COUNT; ++dir) {
+            uint8_t group[3] = {(uint8_t) cell};
+            int count;
+            for (count = 1; count <= 3; ++count) {
+                uint8_t next = g_neighbors[group[count - 1]][dir];
+                if (next == INVALID_INDEX) {
+                    break;
+                }
+                g_inline_ids[cell][dir][count - 1] = catalog_move(next_id++, group, count, dir);
+                if (count < 3) {
+                    group[count] = next;
+                }
+            }
+        }
+        for (axis = 0; axis < 3; ++axis) {
+            uint8_t group[3] = {(uint8_t) cell};
+            int count;
+            for (count = 2; count <= 3; ++count) {
+                group[count - 1] = g_neighbors[group[count - 2]][POSITIVE_DIRS[axis]];
+                if (group[count - 1] == INVALID_INDEX) {
+                    break;
+                }
+                for (dir = 0; dir < DIR_COUNT; ++dir) {
+                    uint16_t id;
+                    if (dir == POSITIVE_DIRS[axis] || dir == OPPOSITE_DIR[POSITIVE_DIRS[axis]]) {
+                        continue;
+                    }
+                    id = catalog_move(next_id, group, count, dir);
+                    g_broadside_ids[cell][axis][count - 2][dir] = id;
+                    next_id += id != 0;
+                }
+            }
+        }
+    }
 }
 
 /* Builds board-coordinate tables, adjacency caches, edge metrics, and Zobrist keys. */
@@ -57,6 +145,9 @@ init_tables_impl(void)
         int start_col = board_row <= 4 ? 1 : board_row - 3;
         int end_col = board_row <= 4 ? 5 + board_row : 9;
         for (board_col = start_col; board_col <= end_col; ++board_col) {
+            uint8_t bit_index = (uint8_t) ((13 * board_row + board_col) % CELL_COUNT);
+            g_bit_index[cell_idx] = bit_index;
+            g_cell_index[bit_index] = (uint8_t) cell_idx;
             g_rows[cell_idx] = (uint8_t) board_row;
             g_cols[cell_idx] = (uint8_t) board_col;
             g_pos_index[board_row][board_col] = (int8_t) cell_idx;
@@ -69,6 +160,10 @@ init_tables_impl(void)
         uint64_t mask = 0;
         uint8_t edge_risk = 2;
         uint8_t edge_pressure = 0;
+        unsigned int degree = 0;
+        int row_delta = (int) g_rows[cell_idx] - 4;
+        int col_delta = (int) g_cols[cell_idx] - 5;
+        int distance = (abs(row_delta) + abs(col_delta) + abs(row_delta - col_delta)) / 2;
         for (direction_idx = 0; direction_idx < DIR_COUNT; ++direction_idx) {
             int next_row = (int) g_rows[cell_idx] + DIR_DR[direction_idx];
             int next_col = (int) g_cols[cell_idx] + DIR_DC[direction_idx];
@@ -78,11 +173,14 @@ init_tables_impl(void)
                 if (mapped_index >= 0) {
                     neighbor = (uint8_t) mapped_index;
                     mask |= bit_for(neighbor);
+                    g_shift_sources[direction_idx][g_bit_index[cell_idx] > g_bit_index[neighbor]]
+                        |= bit_for((uint8_t) cell_idx);
+                    degree += 1;
                 }
             }
             g_neighbors[cell_idx][direction_idx] = neighbor;
         }
-        g_adj_masks[cell_idx] = mask;
+        g_adj_masks[g_bit_index[cell_idx]] = mask;
 
         for (direction_idx = 0; direction_idx < DIR_COUNT; ++direction_idx) {
             uint8_t neighbor = g_neighbors[cell_idx][direction_idx];
@@ -99,6 +197,9 @@ init_tables_impl(void)
         }
         g_edge_risk[cell_idx] = edge_risk == 0 ? 2 : (edge_risk == 1 ? 1 : 0);
         g_edge_pressure[cell_idx] = edge_pressure;
+        g_cell_features[cell_idx] = degree |
+            ((uint32_t) (g_edge_risk[cell_idx] + edge_pressure) << FEATURE_EDGE_SHIFT) |
+            ((uint32_t) (distance * distance) << FEATURE_CENTER_SHIFT);
     }
 
     seed = 0xABA10EULL;
@@ -109,7 +210,31 @@ init_tables_impl(void)
     g_side_zobrist[BLACK] = next_splitmix64(&seed);
     g_side_zobrist[WHITE] = next_splitmix64(&seed);
 
-    g_tables_ready = 1;
+    init_move_catalog();
+#ifdef _WIN32
+    QueryPerformanceFrequency(&g_timer_frequency);
+#if defined(_MSC_VER) && defined(_M_X64)
+    {
+        int cpu_features[4];
+        __cpuid(cpu_features, 1);
+        g_has_popcnt = (cpu_features[2] & (1 << 23)) != 0;
+    }
+#endif
+#endif
+}
+
+int
+popcount_bits(uint64_t bits)
+{
+#if defined(_MSC_VER) && defined(_M_X64)
+    if (g_has_popcnt) {
+        return (int) __popcnt64(bits);
+    }
+#endif
+    bits -= (bits >> 1) & 0x5555555555555555ULL;
+    bits = (bits & 0x3333333333333333ULL) + ((bits >> 2) & 0x3333333333333333ULL);
+    bits = (bits + (bits >> 4)) & 0x0F0F0F0F0F0F0F0FULL;
+    return (int) ((bits * 0x0101010101010101ULL) >> 56);
 }
 
 #ifdef _WIN32
@@ -127,9 +252,6 @@ init_tables_once(PINIT_ONCE init_once, PVOID parameter, PVOID *context)
 void
 init_tables(void)
 {
-    if (g_tables_ready) {
-        return;
-    }
 #ifdef _WIN32
     InitOnceExecuteOnce(&g_tables_once, init_tables_once, NULL, NULL);
 #else
@@ -142,13 +264,9 @@ double
 monotonic_seconds(void)
 {
 #ifdef _WIN32
-    static LARGE_INTEGER frequency;
     LARGE_INTEGER now;
-    if (frequency.QuadPart == 0) {
-        QueryPerformanceFrequency(&frequency);
-    }
     QueryPerformanceCounter(&now);
-    return (double) now.QuadPart / (double) frequency.QuadPart;
+    return (double) now.QuadPart / (double) g_timer_frequency.QuadPart;
 #else
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -385,12 +503,10 @@ board_init(BoardState *board, const uint8_t *cells, int black_score, int white_s
         if (cell > WHITE) {
             return 0;
         }
-        board->cells[cell_idx] = cell;
-        if (cell == BLACK || cell == WHITE) {
-            board->bits[cell] |= bit_for((uint8_t) cell_idx);
-            board->zhash ^= g_zobrist[cell_idx][cell];
-        }
+        board_set_cell(board, (uint8_t) cell_idx, cell);
     }
+    board_update_winner(board, BLACK);
+    board_update_winner(board, WHITE);
     return 1;
 }
 
@@ -406,6 +522,8 @@ board_set_cell(BoardState *board, uint8_t idx, uint8_t color)
     if (old_color == BLACK || old_color == WHITE) {
         board->bits[old_color] &= ~bit_for(idx);
         board->zhash ^= g_zobrist[idx][old_color];
+        board->feature_totals[old_color] -= g_cell_features[idx];
+        board->counts[old_color] -= 1;
     }
 
     board->cells[idx] = color;
@@ -413,5 +531,7 @@ board_set_cell(BoardState *board, uint8_t idx, uint8_t color)
     if (color == BLACK || color == WHITE) {
         board->bits[color] |= bit_for(idx);
         board->zhash ^= g_zobrist[idx][color];
+        board->feature_totals[color] += g_cell_features[idx];
+        board->counts[color] += 1;
     }
 }
