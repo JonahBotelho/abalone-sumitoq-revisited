@@ -1,19 +1,18 @@
 ﻿"""AI-vs-AI duel runners with single, gauntlet, and tuning modes."""
 
 import argparse
-import os
 import sys
 import threading
 import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
-from concurrent.futures.process import BrokenProcessPool
 from typing import List, Optional
 
 from .. import native
 from ..ai.heuristics import FEATURE_ORDER
-from ..eval import gauntlet as eval_gauntlet
-from ..game.board import BLACK, WHITE
 from ..ai.registry import get_agent, get_agent_weights, list_agents
+from ..game.board import BLACK, WHITE
+from . import gauntlet as eval_gauntlet
+from .runner import format_duration, progress_bar, run_parallel_jobs
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -98,22 +97,6 @@ def _resolve_worker_count(jobs: Optional[int], game_count: int) -> int:
 
 def _run_all_opponents_game(job: dict) -> dict:
     return eval_gauntlet.run_scheduled_game(job)
-
-
-def _shutdown_executor(executor) -> None:
-    shutdown = getattr(executor, "shutdown", None)
-    if shutdown is None:
-        return
-    try:
-        shutdown(wait=True, cancel_futures=True)
-    except TypeError:
-        shutdown()
-
-
-def _cancel_future(future) -> None:
-    cancel = getattr(future, "cancel", None)
-    if cancel is not None:
-        cancel()
 
 
 def _format_weights(agent) -> str:
@@ -272,9 +255,9 @@ class _GauntletProgressDisplay:
         avg_s = elapsed_s / self.completed if self.completed else 0.0
         eta_s = avg_s * remaining
         return (
-            f"[{self.prefix}] {frame} {_progress_bar(self.completed, self.game_count)} "
-            f"{self.completed}/{self.game_count} elapsed={_format_duration(elapsed_s)} "
-            f"eta={_format_duration(eta_s)} mode={self._mode_label()}"
+            f"[{self.prefix}] {frame} {progress_bar(self.completed, self.game_count)} "
+            f"{self.completed}/{self.game_count} elapsed={format_duration(elapsed_s)} "
+            f"eta={format_duration(eta_s)} mode={self._mode_label()}"
         )
 
     def _build_progress_line(self, completed: int, game: dict) -> str:
@@ -284,29 +267,11 @@ class _GauntletProgressDisplay:
         eta_s = avg_s * remaining
         winner = game.get("winner_ai_id") or "draw"
         return (
-            f"[{self.prefix}] {_progress_bar(completed, self.game_count)} {completed}/{self.game_count} "
-            f"elapsed={_format_duration(elapsed_s)} eta={_format_duration(eta_s)} "
+            f"[{self.prefix}] {progress_bar(completed, self.game_count)} {completed}/{self.game_count} "
+            f"elapsed={format_duration(elapsed_s)} eta={format_duration(eta_s)} "
             f"last={game.get('black_ai_id', '?')} vs {game.get('white_ai_id', '?')} -> {winner} "
             f"({game.get('moves', '?')} moves, {float(game.get('duration_s', 0.0) or 0.0):.1f}s)"
         )
-
-
-def _format_duration(seconds: float) -> str:
-    if seconds < 60.0:
-        return f"{seconds:.1f}s"
-    total_seconds = int(round(seconds))
-    minutes, secs = divmod(total_seconds, 60)
-    if minutes < 60:
-        return f"{minutes}m{secs:02d}s"
-    hours, minutes = divmod(minutes, 60)
-    return f"{hours}h{minutes:02d}m"
-
-
-def _progress_bar(completed: int, total: int, width: int = 20) -> str:
-    if total <= 0:
-        return "[" + ("-" * width) + "]"
-    filled = min(width, int((completed * width) / total))
-    return "[" + ("#" * filled) + ("-" * (width - filled)) + "]"
 
 
 def _run_all_opponents_games(
@@ -336,22 +301,18 @@ def _run_all_opponents_games(
         worker_count=worker_count,
         prefix=prefix,
     )
-    if agent_weight_overrides or telemetry_agent_ids:
-        warned_parallel = False
 
-        def on_game_complete(completed: int, total: int, game: dict) -> None:
-            del total
-            progress.update(completed, game)
+    def on_game_complete(completed: int, total: int, game: dict) -> None:
+        progress.update(completed, game)
 
-        def on_warning(message: str) -> None:
-            nonlocal warned_parallel
-            progress.warn_text(message)
-            if not warned_parallel and worker_count > 1:
-                warned_parallel = True
-                progress.restart_serial()
+    def on_warning(message: str) -> None:
+        progress.warn_text(message)
+        if worker_count > 1:
+            progress.restart_serial()
 
-        progress.start()
-        try:
+    progress.start()
+    try:
+        if agent_weight_overrides or telemetry_agent_ids:
             return eval_gauntlet.run_scheduled_games(
                 scheduled_games,
                 worker_count,
@@ -360,68 +321,17 @@ def _run_all_opponents_games(
                 on_game_complete=on_game_complete,
                 on_warning=on_warning,
             )
-        finally:
-            progress.finish()
 
-    def run_serial(serial_jobs, start_completed: int = 0, existing_games: Optional[List[dict]] = None) -> List[dict]:
-        games = list(existing_games or [])
-        completed = start_completed
-        for job in serial_jobs:
-            game = _run_all_opponents_game(job)
-            games.append(game)
-            completed += 1
-            progress.update(completed, game)
-        return games
-
-    progress.start()
-    try:
-        if worker_count <= 1:
-            return run_serial(scheduled_games)
-
-        try:
-            executor = ProcessPoolExecutor(max_workers=worker_count)
-        except (BrokenProcessPool, OSError, PermissionError) as exc:
-            progress.warn_text(
-                "Warning: parallel duel execution is unavailable "
-                f"({exc.__class__.__name__}: {exc}). Continuing serially."
-            )
-            progress.restart_serial()
-            return run_serial(scheduled_games)
-
-        futures = {}
-        games = []
-        completed_futures = set()
-        try:
-            for job in scheduled_games:
-                futures[executor.submit(_run_all_opponents_game, job)] = job
-
-            for future in as_completed(list(futures.keys())):
-                try:
-                    game = future.result()
-                except (BrokenProcessPool, OSError, PermissionError) as exc:
-                    progress.warn_text(
-                        "Warning: parallel duel execution is unavailable "
-                        f"({exc.__class__.__name__}: {exc}). Continuing serially."
-                    )
-                    progress.restart_serial()
-                    remaining_jobs = [
-                        job
-                        for pending, job in futures.items()
-                        if pending not in completed_futures
-                    ]
-                    for pending in futures:
-                        _cancel_future(pending)
-                    _shutdown_executor(executor)
-                    games = run_serial(remaining_jobs, start_completed=len(games), existing_games=games)
-                    return sorted(games, key=lambda item: item["index"])
-
-                completed_futures.add(future)
-                games.append(game)
-                progress.update(len(games), game)
-        finally:
-            _shutdown_executor(executor)
-
-        return sorted(games, key=lambda item: item["index"])
+        return run_parallel_jobs(
+            scheduled_games,
+            worker_count,
+            _run_all_opponents_game,
+            warning_label="duel",
+            on_complete=on_game_complete,
+            on_warning=on_warning,
+            executor_cls=ProcessPoolExecutor,
+            as_completed_fn=as_completed,
+        )
     finally:
         progress.finish()
 

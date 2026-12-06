@@ -3,7 +3,8 @@
 from typing import Optional
 
 from ..ai.registry import DEFAULT_BLACK_AI_ID, DEFAULT_WHITE_AI_ID
-from ..state_space import generate_legal_moves, print_state_space_summary
+from ..native import generate_legal_moves
+from ..state_space import print_state_space_summary
 from .board import (
     BLACK,
     WHITE,

@@ -2,16 +2,22 @@
 
 import argparse
 from concurrent.futures import ProcessPoolExecutor, as_completed
-from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass
 import sys
 import threading
 import time
 from typing import Dict, List, Optional
 
-from ..eval.gauntlet import PARTIAL_SEARCH_SOURCES, resolve_worker_count, run_game_session
-from .board import BLACK, WHITE
 from ..ai.registry import get_agent
+from ..game.board import BLACK, WHITE
+from .runner import (
+    PARTIAL_SEARCH_SOURCES,
+    format_duration,
+    progress_bar,
+    resolve_worker_count,
+    run_game_session,
+    run_parallel_jobs,
+)
 
 
 @dataclass
@@ -103,9 +109,9 @@ class _MatchProgressDisplay:
                 f"{self.latest_game.get('white_ai_id', '?')} -> {winner}"
             )
         return (
-            f"[match] {frame} {_progress_bar(self.completed, self.game_count)} "
-            f"{self.completed}/{self.game_count} elapsed={_format_duration(elapsed_s)} "
-            f"eta={_format_duration(eta_s)} mode={self._mode_label()} {last_summary}"
+            f"[match] {frame} {progress_bar(self.completed, self.game_count)} "
+            f"{self.completed}/{self.game_count} elapsed={format_duration(elapsed_s)} "
+            f"eta={format_duration(eta_s)} mode={self._mode_label()} {last_summary}"
         )
 
     def _mode_label(self) -> str:
@@ -184,13 +190,6 @@ def _run_scheduled_match_game(job: dict) -> dict:
     return game
 
 
-def _shutdown_executor(executor) -> None:
-    try:
-        executor.shutdown(cancel_futures=True)
-    except TypeError:
-        executor.shutdown()
-
-
 def _apply_game_stats(stats: Dict[str, _AgentStats], game: dict) -> None:
     black_id = game["black_ai_id"]
     white_id = game["white_ai_id"]
@@ -229,97 +228,28 @@ def _winner_label(game: dict) -> str:
     return "draw"
 
 
-def _format_duration(seconds: float) -> str:
-    if seconds < 60.0:
-        return f"{seconds:.1f}s"
-    total_seconds = int(round(seconds))
-    minutes, secs = divmod(total_seconds, 60)
-    if minutes < 60:
-        return f"{minutes}m{secs:02d}s"
-    hours, minutes = divmod(minutes, 60)
-    return f"{hours}h{minutes:02d}m"
-
-
-def _progress_bar(completed: int, total: int, width: int = 20) -> str:
-    if total <= 0:
-        return "[" + ("-" * width) + "]"
-    filled = min(width, int((completed * width) / total))
-    return "[" + ("#" * filled) + ("-" * (width - filled)) + "]"
-
-
-def _run_serial_matches(
-    scheduled_games: List[dict],
-    progress: _MatchProgressDisplay,
-    start_completed: int = 0,
-    existing_games: Optional[List[dict]] = None,
-) -> List[dict]:
-    games = list(existing_games or [])
-    completed = start_completed
-    for job in scheduled_games:
-        game = _run_scheduled_match_game(job)
-        games.append(game)
-        completed += 1
-        progress.update(completed, game)
-    return games
-
-
 def _run_scheduled_matches(
     scheduled_games: List[dict],
     worker_count: int,
     progress: _MatchProgressDisplay,
 ) -> List[dict]:
-    if worker_count <= 1:
-        return _run_serial_matches(scheduled_games, progress)
+    def on_complete(completed: int, total: int, game: dict) -> None:
+        progress.update(completed, game)
 
-    try:
-        executor = ProcessPoolExecutor(max_workers=worker_count)
-    except (BrokenProcessPool, OSError, PermissionError) as exc:
-        progress.warn_text(
-            "Warning: parallel match execution is unavailable "
-            f"({exc.__class__.__name__}: {exc}). Continuing serially."
-        )
+    def on_warning(message: str) -> None:
+        progress.warn_text(message)
         progress.restart_serial()
-        return _run_serial_matches(scheduled_games, progress)
 
-    futures = {}
-    games: List[dict] = []
-    try:
-        for job in scheduled_games:
-            futures[executor.submit(_run_scheduled_match_game, job)] = job
-
-        completed_futures = set()
-        for future in as_completed(list(futures.keys())):
-            try:
-                game = future.result()
-            except (BrokenProcessPool, OSError, PermissionError) as exc:
-                progress.warn_text(
-                    "Warning: parallel match execution is unavailable "
-                    f"({exc.__class__.__name__}: {exc}). Continuing serially."
-                )
-                progress.restart_serial()
-                remaining_jobs = [
-                    job
-                    for pending, job in futures.items()
-                    if pending not in completed_futures
-                ]
-                for pending in futures:
-                    pending.cancel()
-                _shutdown_executor(executor)
-                games = _run_serial_matches(
-                    remaining_jobs,
-                    progress,
-                    start_completed=len(games),
-                    existing_games=games,
-                )
-                return sorted(games, key=lambda item: item["index"])
-
-            completed_futures.add(future)
-            games.append(game)
-            progress.update(len(games), game)
-    finally:
-        _shutdown_executor(executor)
-
-    return sorted(games, key=lambda item: item["index"])
+    return run_parallel_jobs(
+        scheduled_games,
+        worker_count,
+        _run_scheduled_match_game,
+        warning_label="match",
+        on_complete=on_complete,
+        on_warning=on_warning,
+        executor_cls=ProcessPoolExecutor,
+        as_completed_fn=as_completed,
+    )
 
 
 def _print_summary(stats: Dict[str, _AgentStats], ordered_agent_ids: List[str], rounds: int) -> None:

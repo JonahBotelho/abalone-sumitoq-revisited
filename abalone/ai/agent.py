@@ -5,7 +5,7 @@ from time import perf_counter
 from typing import Optional
 
 from ..game.board import BLACK
-from ..state_space import generate_legal_moves
+from ..native import generate_legal_moves
 from .defaults import DEFAULT_AGENT
 from .minimax import SearchResult, search_best_move
 from .types import AgentConfig, AgentDefinition, resolve_agent_config

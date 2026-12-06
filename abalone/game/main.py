@@ -4,15 +4,13 @@
 import argparse
 from typing import List, Optional
 
-from ..file_handler import (
+from ..ai.registry import DEFAULT_BLACK_AI_ID, DEFAULT_WHITE_AI_ID, get_agent
+from ..native import generate_legal_moves
+from ..state_space import (
     compare_and_save_position_list_files,
     compare_position_list_files,
     export_position_list_states,
-)
-from ..ai.registry import DEFAULT_BLACK_AI_ID, DEFAULT_WHITE_AI_ID, get_agent
-from ..state_space import (
     format_position_list_comparison,
-    generate_legal_moves,
     print_state_space_summary,
 )
 from .board import BLACK, WHITE, Board

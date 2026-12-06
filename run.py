@@ -11,7 +11,7 @@ Run the Abalone game.
   python run.py state --state-input-file foo.input --state-output-file foo.board
                          → expand one input board file to all next legal states
                            produces foo.board (board states) and foo.move (move notations)
-  python run.py state --state-input-file abalone/state_space_inputs/Test1.input --state-verify
+  python run.py state --state-input-file tests/fixtures/state_space/state_space_inputs/Test1.input --state-verify
                          → compare generated child states against expected output
 """
 import argparse
@@ -100,11 +100,11 @@ if __name__ == '__main__':
         main(['--state-space'] + sys.argv[2:])
     elif mode == 'match':
         _preflight_native_runtime()
-        from abalone.game.match import main
+        from abalone.eval.match import main
         main(sys.argv[2:])
     elif mode == 'duel':
         _preflight_native_runtime()
-        from abalone.game.duel import main
+        from abalone.eval.duel import main
         main(sys.argv[2:])
     elif mode == 'profile':
         _profile_main(sys.argv[2:])

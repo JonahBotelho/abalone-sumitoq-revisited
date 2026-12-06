@@ -14,10 +14,10 @@ from abalone.ai.minimax import TT_MODE_QUIESCENCE, _make_tt_key, _quiescence, Se
 from abalone.ai.types import AgentConfig, AgentDefinition
 from abalone.game.board import BLACK, WHITE, Board
 from abalone.game.config import GameConfig, MODE_AVA, MODE_HVA
-from abalone.game.match import main as match_main
+from abalone.eval.match import main as match_main
 from abalone.game.session import GameSession
 from abalone.ai.registry import get_agent
-from abalone.state_space import generate_legal_moves
+from abalone.native import generate_legal_moves
 
 if not native.is_available():
     raise unittest.SkipTest("native extension not built")
@@ -924,7 +924,7 @@ class AgentRuntimeTests(unittest.TestCase):
         outputs = []
         # Equal scores are broken by cumulative turn time, which varies between runs.
         with (
-            mock.patch("abalone.game.match.resolve_worker_count", return_value=1),
+            mock.patch("abalone.eval.match.resolve_worker_count", return_value=1),
             mock.patch.object(GameSession, "_now_us", return_value=1_000_000),
         ):
             for _ in range(2):
@@ -965,8 +965,8 @@ class AgentRuntimeTests(unittest.TestCase):
             "white_ai_id": "kyle",
         }
 
-        with mock.patch("abalone.game.match.resolve_worker_count", return_value=1):
-            with mock.patch("abalone.game.match._run_game", side_effect=[fake_game, fake_game]):
+        with mock.patch("abalone.eval.match.resolve_worker_count", return_value=1):
+            with mock.patch("abalone.eval.match._run_game", side_effect=[fake_game, fake_game]):
                 stdout = io.StringIO()
                 stderr = io.StringIO()
                 with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
@@ -1002,9 +1002,9 @@ class AgentRuntimeTests(unittest.TestCase):
         }
         progress = mock.Mock()
 
-        with mock.patch("abalone.game.match.resolve_worker_count", return_value=1):
-            with mock.patch("abalone.game.match._run_game", side_effect=[first_game, second_game]):
-                with mock.patch("abalone.game.match._MatchProgressDisplay", return_value=progress) as display_cls:
+        with mock.patch("abalone.eval.match.resolve_worker_count", return_value=1):
+            with mock.patch("abalone.eval.match._run_game", side_effect=[first_game, second_game]):
+                with mock.patch("abalone.eval.match._MatchProgressDisplay", return_value=progress) as display_cls:
                     stdout = io.StringIO()
                     with contextlib.redirect_stdout(stdout):
                         match_main(
@@ -1045,8 +1045,8 @@ class AgentRuntimeTests(unittest.TestCase):
             },
         ]
 
-        with mock.patch("abalone.game.match.resolve_worker_count", return_value=2) as resolve_count:
-            with mock.patch("abalone.game.match._run_scheduled_matches", return_value=games) as run_matches:
+        with mock.patch("abalone.eval.match.resolve_worker_count", return_value=2) as resolve_count:
+            with mock.patch("abalone.eval.match._run_scheduled_matches", return_value=games) as run_matches:
                 stdout = io.StringIO()
                 stderr = io.StringIO()
                 with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):

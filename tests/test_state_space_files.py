@@ -16,11 +16,9 @@ from abalone.game.board import (
     is_valid,
     neighbor,
 )
-from abalone.file_handler import (
+from abalone.state_space import (
     compare_and_save_position_list_files,
     compare_position_list_files,
-)
-from abalone.state_space import (
     dump_position_list_state,
     generate_legal_moves,
     generate_move_notation_strings,
@@ -247,7 +245,7 @@ class StateSpaceFileTests(unittest.TestCase):
                 self.assertTrue(board.is_legal_move(move, player))
 
     def test_state_space_fixture_files_preserve_exact_move_and_state_order(self):
-        fixture_root = Path("abalone")
+        fixture_root = Path("tests") / "fixtures" / "state_space"
         for input_path in sorted((fixture_root / "state_space_inputs").glob("Test*.input")):
             board, player = load_position_list_state(input_path.read_text(encoding="utf-8"))
             expected_states = (

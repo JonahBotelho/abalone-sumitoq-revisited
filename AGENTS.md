@@ -40,7 +40,10 @@ Preserve these constraints when working on the engine and hosting.
 ## Source of Truth
 
 - The shared C core implements engine move generation, move application, weighted evaluation, and search. `module.c` and `wasm_api.c` bind that core to their respective runtimes.
-- `abalone/game/board.py` defines the Python board and move model and validates and applies Python game moves. `abalone/state_space.py` exposes the native legal move generator to Python. `abalone/game/validator.py` validates move input from the CLI and API.
+- `abalone/native.py` exposes native legal move generation, evaluation, and search to Python.
+- `abalone/game/board.py` defines the Python board and move model and validates and applies Python game moves. `abalone/game/validator.py` validates move input from the CLI and API.
+- `abalone/eval/` owns shared benchmark execution in `runner.py`, the match and duel commands in `match.py` and `duel.py`, and gauntlet execution and tuning in `gauntlet.py`.
+- `abalone/state_space.py` expands and verifies position lists and handles their file I/O. The fixtures live in `tests/fixtures/state_space/`.
 - `abalone/ai/heuristics.py` defines feature order. `abalone/ai/presets.py` defines the team and tournament presets and their weights. `abalone/ai/registry.py` registers the selectable agents. `abalone/static/agents.json` is generated from the registry.
 - `abalone/game/session.py` owns Python session state. `abalone/static/session.js` owns browser session state and delegates engine operations to `engine-worker.js`.
 
@@ -51,10 +54,11 @@ Preserve these constraints when working on the engine and hosting.
 | `abalone/_native_src/` | Shared C core in `common.h`, `tables.c`, `movegen.c`, `eval.c`, and `search.c` |
 | `abalone/_native_src/module.c` | CPython binding for `abalone._native`, used by the CLI, `state`, `match`, `duel`, adaptive tuning, and Python tests |
 | `abalone/_native_src/wasm_api.c` | WebAssembly binding for `abalone/static/wasm/abalone_engine.wasm` (primary, built with `-pthread`) and `abalone/static/wasm/abalone_engine_st.wasm` (single-threaded fallback) |
+| `abalone/native.py` | Python interface for native legal move generation, evaluation, and search |
 | `abalone/ai/` | Agent entry points, search adapters, heuristic weights and features, preset definitions and registry, and configuration types |
-| `abalone/eval/` | Gauntlet execution, match telemetry analysis, checkpointing, and adaptive tuning |
-| `abalone/game/` | Python board, move input validation, session and mode config, terminal gameplay, match and duel orchestration, and HTTP server with static assets and JSON routes |
-| `abalone/state_space.py` | Native-backed legal move generation and state-space tooling |
+| `abalone/eval/` | Shared execution and scheduling in `runner.py`, benchmark commands in `match.py` and `duel.py`, and gauntlets, telemetry, checkpointing, and adaptive tuning in `gauntlet.py` |
+| `abalone/game/` | Python board, move input validation, session and mode config, terminal gameplay, and HTTP server with static assets and JSON routes |
+| `abalone/state_space.py` | Position-list expansion, verification, and file I/O with fixtures in `tests/fixtures/state_space/` |
 | `abalone/static/` | UI in `index.html`, `script.js`, and `style.css`, browser session in `session.js`, Web Worker in `engine-worker.js`, exported presets in `agents.json`, and the two engines under `wasm/` |
 | `scripts/` | `build_wasm.py` builds both Wasm engines, `export_agents.py` serializes the Python registry, and `benchmark_native.py` compares native builds |
 | `vercel.json` | Serves `abalone/static` with isolation headers and the Wasm MIME type |

@@ -8,9 +8,9 @@ from unittest import mock
 
 class RuntimeImportTests(unittest.TestCase):
     def test_duel_main_preflights_missing_native_extension(self):
-        duel = importlib.import_module("abalone.game.duel")
+        duel = importlib.import_module("abalone.eval.duel")
 
-        with mock.patch("abalone.game.duel.native.is_available", return_value=False), mock.patch.object(
+        with mock.patch("abalone.eval.duel.native.is_available", return_value=False), mock.patch.object(
             duel,
             "_run_all_opponents_games",
         ) as run_games, self.assertRaises(SystemExit) as exc_info:
@@ -33,6 +33,9 @@ class RuntimeImportTests(unittest.TestCase):
                 "import abalone.ai.registry",
                 "import abalone.ai.minimax",
                 "import abalone.game.validator",
+                "import abalone.eval.runner",
+                "import abalone.eval.match",
+                "import abalone.eval.duel",
             ]
         )
 

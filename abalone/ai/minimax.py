@@ -7,7 +7,7 @@ from typing import Dict, List, Optional, Tuple
 
 from ..game.board import BLACK, WHITE, Board, DIRECTION_INDEX, Move, NEIGHBOR_TABLE, ZOBRIST
 from ..native import search_weighted as native_search_weighted
-from ..state_space import generate_legal_moves
+from ..native import generate_legal_moves
 from .defaults import DEFAULT_AGENT
 from .heuristics import FEATURE_ORDER
 from .types import AgentConfig, AgentDefinition, resolve_agent_config

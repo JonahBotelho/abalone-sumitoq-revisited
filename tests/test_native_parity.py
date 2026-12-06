@@ -6,7 +6,7 @@ from abalone.ai.minimax import search_best_move
 from abalone.ai.types import AgentConfig
 from abalone.game.board import BLACK, WHITE, Board, str_to_pos
 from abalone.ai.registry import get_agent
-from abalone.state_space import generate_legal_moves
+from abalone.native import generate_legal_moves
 
 
 EXPECTED_MOVES = {

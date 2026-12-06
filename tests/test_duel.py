@@ -1,11 +1,12 @@
 import contextlib
 import io
 import unittest
+from concurrent.futures.process import BrokenProcessPool
 from unittest import mock
 
 from abalone import native
-from abalone.game import duel
 from abalone.ai.registry import get_agent
+from abalone.eval import duel
 
 if not native.is_available():
     raise unittest.SkipTest("native extension not built")
@@ -15,14 +16,11 @@ class _FakeExecutor:
     def __init__(self, max_workers):
         self.max_workers = max_workers
 
-    def __enter__(self):
-        return self
-
-    def __exit__(self, exc_type, exc, tb):
-        return False
-
     def submit(self, fn, job):
         return _FakeFuture(fn(job))
+
+    def shutdown(self, *, cancel_futures=False):
+        pass
 
 
 class _FakeFuture:
@@ -35,10 +33,13 @@ class _FakeFuture:
             raise self._error
         return self._result
 
+    def cancel(self):
+        return True
+
 
 class _BrokenExecutor(_FakeExecutor):
     def submit(self, fn, job):
-        return _FakeFuture(error=duel.BrokenProcessPool("pool broke"))
+        return _FakeFuture(error=BrokenProcessPool("pool broke"))
 
 
 class DuelTests(unittest.TestCase):
@@ -86,7 +87,7 @@ class DuelTests(unittest.TestCase):
         self.assertIn("time 2.20s-5.10s", output)
 
     def test_resolve_worker_count_defaults_to_cpu_count_and_caps_to_game_count(self):
-        with mock.patch("abalone.game.duel.os.cpu_count", return_value=8):
+        with mock.patch("abalone.eval.runner.os.cpu_count", return_value=8):
             self.assertEqual(duel._resolve_worker_count(None, 3), 3)
         self.assertEqual(duel._resolve_worker_count(1, 5), 1)
 

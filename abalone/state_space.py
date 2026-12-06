@@ -5,10 +5,11 @@ This module provides legal, deduplicated move expansion:
   - generate_next_states(): all depth-1 child boards for a position
   - compact position-list parsing/serialization helpers
 
-File-level I/O helpers live in :mod:`abalone.file_handler`.
+It also provides file I/O for position-list expansion and verification.
 """
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import List, Optional, Set, Tuple
 
 from .game.board import (
@@ -22,19 +23,9 @@ from .game.board import (
     pos_to_str,
     str_to_pos,
 )
+from .native import generate_legal_moves
 
 INITIAL_MARBLES_PER_PLAYER = 14
-
-_NATIVE_GENERATE_LEGAL_MOVES = None
-
-
-def _get_native_generate_legal_moves():
-    global _NATIVE_GENERATE_LEGAL_MOVES
-    if _NATIVE_GENERATE_LEGAL_MOVES is None:
-        from .native import generate_legal_moves as native_generate_legal_moves
-
-        _NATIVE_GENERATE_LEGAL_MOVES = native_generate_legal_moves
-    return _NATIVE_GENERATE_LEGAL_MOVES
 
 
 @dataclass(frozen=True)
@@ -51,11 +42,6 @@ class PositionListComparison:
     first_expected: Optional[str]
     extra_actual_lines: int
     extra_expected_lines: int
-
-
-def generate_legal_moves(board: Board, player: int) -> List[Move]:
-    """Generate legal moves through the compiled native engine."""
-    return _get_native_generate_legal_moves()(board, player)
 
 
 def generate_next_states(board: Board, player: int) -> List[Board]:
@@ -234,6 +220,88 @@ def format_position_list_comparison(
         lines.append(f"extra_expected_lines={comparison.extra_expected_lines}")
 
     return "\n".join(lines)
+
+
+def export_position_list_states(
+    input_path: str,
+    output_path: Optional[str] = None,
+    move_output_path: Optional[str] = None,
+) -> int:
+    """Expand one compact state file and write child states and/or move notations.
+
+    When *output_path* is given a `.board` file is written with serialized child
+    board states.  When *move_output_path* is given a `.move` file is written
+    with the ``to_notation()`` representation of each legal move.  If neither
+    path is supplied the board states are printed to stdout.
+
+    :return: Number of child states (== moves) generated.
+    """
+    text = Path(input_path).read_text(encoding="utf-8")
+    child_states = expand_position_list_text(text)
+    move_notations = expand_position_list_moves(text)
+
+    if output_path:
+        write_position_list_lines(child_states, output_path)
+    if move_output_path:
+        write_position_list_lines(move_notations, move_output_path)
+    if not output_path and not move_output_path:
+        print("\n".join(child_states))
+
+    return len(child_states)
+
+
+def expected_output_path_for_input(input_path: str) -> Path:
+    """Resolve the conventional expected output path for a state-space input file."""
+    source = Path(input_path)
+    if source.parent.name != "state_space_inputs":
+        raise ValueError(
+            "Cannot infer expected output path. "
+            "Input must be inside a `state_space_inputs/` directory."
+        )
+
+    output_dir = source.parent.parent / "state_space_outputs"
+    return output_dir / f"{source.stem}.board"
+
+
+def generated_output_path_for_expected(expected_path: str) -> Path:
+    """Return a sibling path for storing generated output beside an expected `.board` file."""
+    expected = Path(expected_path)
+    return expected.with_name(f"{expected.stem}.generated{expected.suffix}")
+
+
+def write_position_list_lines(lines: List[str], output_path: str) -> Path:
+    """Write serialized child-state lines to disk with a trailing newline when non-empty."""
+    resolved = Path(output_path)
+    content = "\n".join(lines)
+    resolved.write_text(f"{content}\n" if content else "", encoding="utf-8")
+    return resolved
+
+
+def compare_position_list_files(
+    input_path: str,
+    expected_path: Optional[str] = None,
+) -> Tuple[PositionListComparison, Path]:
+    """Generate child states from an input file and compare them to an expected file."""
+    resolved_expected = Path(expected_path) if expected_path else expected_output_path_for_input(input_path)
+    actual = expand_position_list_text(Path(input_path).read_text(encoding="utf-8"))
+    expected = resolved_expected.read_text(encoding="utf-8").splitlines()
+    return compare_position_list_lines(actual, expected), resolved_expected
+
+
+def compare_and_save_position_list_files(
+    input_path: str,
+    expected_path: Optional[str] = None,
+    generated_output_path: Optional[str] = None,
+) -> Tuple[PositionListComparison, Path, Path]:
+    """Compare generated child states to expected output and save the generated lines."""
+    resolved_expected = Path(expected_path) if expected_path else expected_output_path_for_input(input_path)
+    actual = expand_position_list_text(Path(input_path).read_text(encoding="utf-8"))
+    expected = resolved_expected.read_text(encoding="utf-8").splitlines()
+    resolved_generated = write_position_list_lines(
+        actual,
+        generated_output_path or str(generated_output_path_for_expected(str(resolved_expected))),
+    )
+    return compare_position_list_lines(actual, expected), resolved_expected, resolved_generated
 
 
 def categorize_moves(moves: List[Move]) -> dict:

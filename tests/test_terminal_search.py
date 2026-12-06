@@ -6,7 +6,7 @@ from abalone.ai.agent import choose_move_with_info
 from abalone.ai.types import AgentConfig
 from abalone.game.board import BLACK, Board
 from abalone.ai.registry import get_agent
-from abalone.state_space import generate_legal_moves
+from abalone.native import generate_legal_moves
 
 
 class TerminalSearchTests(unittest.TestCase):

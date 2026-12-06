@@ -1,16 +1,14 @@
 ﻿"""Reusable AI-vs-AI game, gauntlet, and adaptive tuning runners."""
 
 import json
-import os
 import random
 import re
 import time
 import inspect
 from concurrent.futures import ProcessPoolExecutor, as_completed
-from concurrent.futures.process import BrokenProcessPool
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from ..ai.heuristics import (
     FEATURE_ORDER,
@@ -23,14 +21,19 @@ from ..ai.heuristics import (
 from ..ai.agent import choose_move_with_info
 from ..ai.types import AgentConfig
 from ..game.board import BLACK, WHITE, Board
-from ..game.config import GameConfig
-from ..game.session import GameSession
 from ..ai.registry import build_runtime_agent, get_agent_weights, list_agents
-from ..state_space import generate_legal_moves
+from ..native import generate_legal_moves
+from . import runner
+from .runner import (
+    PARTIAL_SEARCH_SOURCES,
+    resolve_worker_count,
+    run_game_session,
+    serialize_history,
+    winner_agent_id,
+)
 
 CHECKPOINT_VERSION = 2
 RUNS_ROOT = Path("abalone") / "eval_runs"
-PARTIAL_SEARCH_SOURCES = frozenset({"timeout_partial", "timeout_fallback", "timeout_fallback_partial"})
 SEARCH_INSTABILITY_SOURCES = PARTIAL_SEARCH_SOURCES | frozenset({"repeat_avoidance"})
 OUTCOME_WEIGHTS = {"loss": 3.0, "weak_draw": 1.0, "draw": 0.0, "win": 0.0}
 PHASE_STEP_SCALES = {"exploration": 1.0, "refinement": 0.45, "recovery": 1.35}
@@ -108,15 +111,6 @@ def _append_jsonl(path: Path, payload: dict) -> None:
     with path.open("a", encoding="utf-8") as handle:
         json.dump(payload, handle, sort_keys=True)
         handle.write("\n")
-
-
-def winner_agent_id(winner: Optional[int], black_ai_id: str, white_ai_id: str) -> Optional[str]:
-    """Resolve the winning AI preset identifier from the winning color."""
-    if winner == BLACK:
-        return black_ai_id
-    if winner == WHITE:
-        return white_ai_id
-    return None
 
 
 def build_all_opponents_jobs(
@@ -202,80 +196,6 @@ def build_tuning_jobs(
     return schedules
 
 
-def resolve_worker_count(requested_jobs: Optional[int], game_count: int) -> int:
-    """Resolve the effective worker count for a gauntlet run."""
-    if game_count <= 0:
-        return 0
-    requested = requested_jobs if requested_jobs is not None else (os.cpu_count() or 1)
-    return max(1, min(requested, game_count))
-
-
-def run_game_session(
-    black_ai_id: str,
-    white_ai_id: str,
-    depth: Optional[int],
-    layout: str,
-    move_time_s: int,
-    max_moves: int,
-    opening_seed: Optional[int],
-    black_depth: Optional[int] = None,
-    white_depth: Optional[int] = None,
-    agent_weight_overrides: Optional[Dict[str, Dict[str, float]]] = None,
-    telemetry_agent_ids: Optional[Sequence[str]] = None,
-) -> GameSession:
-    """Run a full AI-vs-AI game and return the finished session."""
-    config = GameConfig(
-        mode="ava",
-        ai_depth=depth,
-        black_ai_id=black_ai_id,
-        white_ai_id=white_ai_id,
-        board_layout=layout,
-        max_moves=max_moves,
-        player1_time_per_turn_s=move_time_s,
-        player2_time_per_turn_s=move_time_s,
-    )
-    session = GameSession(
-        config=config,
-        opening_seed=opening_seed,
-        agent_weight_overrides=agent_weight_overrides,
-        agent_depth_overrides={
-            player: player_depth
-            for player, player_depth in ((BLACK, black_depth), (WHITE, white_depth))
-            if player_depth is not None
-        },
-        telemetry_agent_ids=set(telemetry_agent_ids or ()),
-    )
-    session.reset()
-
-    while not session.status()["game_over"]:
-        result = session.apply_agent_move()
-        if "error" in result:
-            raise RuntimeError(result["error"])
-
-    return session
-
-
-def serialize_history(session: GameSession) -> List[dict]:
-    """Return a JSON-serializable move history for reporting and analysis."""
-    history = []
-    for entry in session.move_history:
-        result = entry.get("result") or {}
-        history.append(
-            {
-                "notation": entry["move"].to_notation(pushed=bool(result.get("pushed"))),
-                "player": entry.get("player"),
-                "source": entry.get("source"),
-                "agent_id": entry.get("agent_id"),
-                "agent_label": entry.get("agent_label"),
-                "duration_ms": int(entry.get("duration_ms", 0) or 0),
-                "pushoff": bool(result.get("pushoff")),
-                "pushed": list(result.get("pushed", [])),
-                "search": entry.get("search"),
-            }
-        )
-    return history
-
-
 def run_scheduled_game(
     job: dict,
     agent_weight_overrides: Optional[Dict[str, Dict[str, float]]] = None,
@@ -319,37 +239,6 @@ def run_scheduled_game(
     }
 
 
-def _shutdown_executor(executor: ProcessPoolExecutor) -> None:
-    """Best-effort executor shutdown that cancels queued work when supported."""
-    try:
-        executor.shutdown(cancel_futures=True)
-    except TypeError:
-        executor.shutdown()
-
-
-def _run_serial(
-    jobs: Iterable[dict],
-    total: int,
-    agent_weight_overrides: Optional[Dict[str, Dict[str, float]]],
-    telemetry_agent_ids: Optional[Sequence[str]],
-    on_game_complete: Optional[Callable[[int, int, dict], None]],
-    start_completed: int = 0,
-) -> List[dict]:
-    games = []
-    completed = start_completed
-    for job in jobs:
-        game = run_scheduled_game(
-            job,
-            agent_weight_overrides=agent_weight_overrides,
-            telemetry_agent_ids=telemetry_agent_ids,
-        )
-        games.append(game)
-        completed += 1
-        if on_game_complete is not None:
-            on_game_complete(completed, total, game)
-    return games
-
-
 def run_scheduled_games(
     scheduled_games: List[dict],
     worker_count: int,
@@ -359,99 +248,17 @@ def run_scheduled_games(
     on_warning: Optional[Callable[[str], None]] = None,
 ) -> List[dict]:
     """Run scheduled gauntlet jobs, using parallel workers when available."""
-    if worker_count <= 1:
-        return _run_serial(
-            scheduled_games,
-            len(scheduled_games),
-            agent_weight_overrides,
-            telemetry_agent_ids,
-            on_game_complete,
-        )
-
-    games = []
-    total = len(scheduled_games)
-    job_iter = iter(scheduled_games)
-    completed = 0
-
-    try:
-        executor = ProcessPoolExecutor(max_workers=worker_count)
-    except (BrokenProcessPool, OSError, PermissionError) as exc:
-        if on_warning is not None:
-            on_warning(
-                "Warning: parallel duel execution is unavailable "
-                f"({exc.__class__.__name__}: {exc}). Continuing serially."
-            )
-        return _run_serial(
-            scheduled_games,
-            total,
-            agent_weight_overrides,
-            telemetry_agent_ids,
-            on_game_complete,
-        )
-
-    futures = {}
-    try:
-        while len(futures) < min(worker_count, total):
-            job = next(job_iter, None)
-            if job is None:
-                break
-            future = executor.submit(run_scheduled_game, job, agent_weight_overrides, telemetry_agent_ids)
-            futures[future] = job
-
-        while futures:
-            try:
-                future = next(as_completed(list(futures.keys())))
-            except KeyboardInterrupt:
-                for pending in futures:
-                    pending.cancel()
-                _shutdown_executor(executor)
-                raise
-
-            job = futures.pop(future)
-            try:
-                game = future.result()
-            except (BrokenProcessPool, OSError, PermissionError) as exc:
-                if on_warning is not None:
-                    on_warning(
-                        "Warning: parallel duel execution is unavailable "
-                        f"({exc.__class__.__name__}: {exc}). Continuing serially."
-                    )
-                remaining_jobs = [job]
-                remaining_jobs.extend(futures[pending] for pending in futures)
-                remaining_jobs.extend(list(job_iter))
-                for pending in futures:
-                    pending.cancel()
-                _shutdown_executor(executor)
-                games.extend(
-                    _run_serial(
-                        remaining_jobs,
-                        total,
-                        agent_weight_overrides,
-                        telemetry_agent_ids,
-                        on_game_complete,
-                        start_completed=completed,
-                    )
-                )
-                return sorted(games, key=lambda item: item["index"])
-
-            games.append(game)
-            completed += 1
-            if on_game_complete is not None:
-                on_game_complete(completed, total, game)
-
-            next_job = next(job_iter, None)
-            if next_job is not None:
-                next_future = executor.submit(
-                    run_scheduled_game,
-                    next_job,
-                    agent_weight_overrides,
-                    telemetry_agent_ids,
-                )
-                futures[next_future] = next_job
-    finally:
-        _shutdown_executor(executor)
-
-    return sorted(games, key=lambda item: item["index"])
+    return runner.run_parallel_jobs(
+        scheduled_games,
+        worker_count,
+        run_scheduled_game,
+        extra_args=(agent_weight_overrides, telemetry_agent_ids),
+        warning_label="duel",
+        on_complete=on_game_complete,
+        on_warning=on_warning,
+        executor_cls=ProcessPoolExecutor,
+        as_completed_fn=as_completed,
+    )
 
 
 def _opponent_for_game(game: dict, target_agent_id: str) -> str:
@@ -1279,7 +1086,7 @@ def _load_board_from_input(path: Path) -> Tuple[Board, int]:
 
 def _run_fixed_position_suite(weights: Dict[str, float]) -> dict:
     cases = []
-    suite_dir = Path("abalone") / "state_space_inputs"
+    suite_dir = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "state_space" / "state_space_inputs"
     for case_name in ("Test1.input", "Test2.input", "Test3.input"):
         path = suite_dir / case_name
         if not path.exists():
