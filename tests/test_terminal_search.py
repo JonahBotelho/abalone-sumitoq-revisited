@@ -16,7 +16,7 @@ class TerminalSearchTests(unittest.TestCase):
 
     def test_immediate_sixth_capture_beats_nonterminal_heuristics(self):
         board = Board.from_compact_token(self.BOARD_TOKEN)
-        agent = get_agent("tournament-belgian")
+        agent = get_agent("tournament-belgian-1")
         winning_moves = []
 
         for move in generate_legal_moves(board, BLACK):
@@ -45,7 +45,7 @@ class TerminalSearchTests(unittest.TestCase):
     @unittest.skipUnless(native.is_available(), "native extension not built")
     def test_native_weighted_path_short_circuits_immediate_terminal_win(self):
         board = Board.from_compact_token(self.BOARD_TOKEN)
-        agent = get_agent("tournament-belgian")
+        agent = get_agent("tournament-belgian-1")
 
         result = choose_move_with_info(
             board,

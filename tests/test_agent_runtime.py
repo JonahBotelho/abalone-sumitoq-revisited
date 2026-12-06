@@ -2,7 +2,6 @@ from math import inf
 import contextlib
 import io
 import os
-import re
 import threading
 import time
 import unittest
@@ -278,10 +277,7 @@ class AgentRuntimeTests(unittest.TestCase):
 
     def test_session_caps_search_depth_to_remaining_game_moves(self):
         board = Board()
-        board.clear()
-        board.cells[(4, 5)] = BLACK
-        board.cells[(8, 9)] = WHITE
-        board.recompute_zhash()
+        board.setup_standard()
 
         session = GameSession(
             config=GameConfig(
@@ -369,13 +365,14 @@ class AgentRuntimeTests(unittest.TestCase):
 
     def test_timeout_can_return_completed_depth_result(self):
         board = Board()
-        board.clear()
-        board.cells[(4, 5)] = BLACK
-        board.cells[(8, 9)] = WHITE
-        board.recompute_zhash()
+        board.setup_standard()
+
+        # Charge each evaluation a fixed amount of search time to avoid scheduler jitter.
+        search_time = 0.0
 
         def slow_eval(current_board, player):
-            time.sleep(0.003)
+            nonlocal search_time
+            search_time += 0.001
             return evaluate_board(current_board, player)
 
         agent = AgentDefinition(
@@ -383,21 +380,23 @@ class AgentRuntimeTests(unittest.TestCase):
             label="Slow Depth",
             owner="Test",
             evaluator=slow_eval,
-            default_depth=3,
+            default_depth=4,
         )
         started = time.perf_counter()
-        result = choose_move_with_info(
-            board,
-            BLACK,
-            agent=agent,
-            config=AgentConfig(depth=3, time_budget_ms=80),
-        )
+        with mock.patch("abalone.ai.minimax.time", perf_counter=lambda: search_time):
+            result = choose_move_with_info(
+                board,
+                BLACK,
+                agent=agent,
+                config=AgentConfig(depth=4, time_budget_ms=60),
+            )
         elapsed_ms = (time.perf_counter() - started) * 1000.0
 
         self.assertTrue(board.is_legal_move(result.move, BLACK))
         self.assertTrue(result.timed_out)
         self.assertEqual(result.decision_source, "timeout_partial")
         self.assertGreaterEqual(result.completed_depth, 1)
+        self.assertLess(result.completed_depth, result.depth)
         self.assertLess(elapsed_ms, 600.0)
 
     def test_timeout_fallback_returns_ordered_legal_move_when_no_depth_finishes(self):
@@ -429,10 +428,7 @@ class AgentRuntimeTests(unittest.TestCase):
 
     def test_direct_search_caps_depth_to_remaining_game_moves(self):
         board = Board()
-        board.clear()
-        board.cells[(4, 5)] = BLACK
-        board.cells[(8, 9)] = WHITE
-        board.recompute_zhash()
+        board.setup_standard()
 
         result = choose_move_with_info(
             board,
@@ -856,12 +852,7 @@ class AgentRuntimeTests(unittest.TestCase):
         session = GameSession(config=GameConfig(mode=MODE_AVA, ai_depth=1), opening_seed=3)
         session.reset()
 
-        board = Board()
-        board.clear()
-        board.cells[(4, 5)] = BLACK
-        board.cells[(5, 6)] = WHITE
-        board.recompute_zhash()
-        session.board = board
+        board = session.board
         session.current_player = BLACK
         session.started = True
 
@@ -893,12 +884,7 @@ class AgentRuntimeTests(unittest.TestCase):
         session = GameSession(config=GameConfig(mode=MODE_AVA, ai_depth=1), opening_seed=3)
         session.reset()
 
-        board = Board()
-        board.clear()
-        board.cells[(4, 5)] = BLACK
-        board.cells[(5, 6)] = WHITE
-        board.recompute_zhash()
-        session.board = board
+        board = session.board
         session.current_player = BLACK
         session.started = True
 
@@ -922,7 +908,7 @@ class AgentRuntimeTests(unittest.TestCase):
 
         result = session.apply_agent_move()
         self.assertTrue(result.get("ok"))
-        self.assertNotEqual(result["notation"], move_a1.to_notation())
+        self.assertNotEqual(result["notation"], move_a2.to_notation())
         self.assertEqual(result["search"]["decision_source"], "repeat_avoidance")
 
     def test_match_mode_is_deterministic_with_fixed_seed(self):
@@ -935,26 +921,23 @@ class AgentRuntimeTests(unittest.TestCase):
             "--max-moves", "10",
             "--seed", "9",
         ]
-        stdout_one = io.StringIO()
-        stderr_one = io.StringIO()
-        with mock.patch("abalone.game.match.resolve_worker_count", return_value=1):
-            with contextlib.redirect_stdout(stdout_one), contextlib.redirect_stderr(stderr_one):
-                match_main(argv)
+        outputs = []
+        # Equal scores are broken by cumulative turn time, which varies between runs.
+        with (
+            mock.patch("abalone.game.match.resolve_worker_count", return_value=1),
+            mock.patch.object(GameSession, "_now_us", return_value=1_000_000),
+        ):
+            for _ in range(2):
+                stdout = io.StringIO()
+                with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(io.StringIO()):
+                    match_main(argv)
+                outputs.append(stdout.getvalue())
 
-        stdout_two = io.StringIO()
-        stderr_two = io.StringIO()
-        with mock.patch("abalone.game.match.resolve_worker_count", return_value=1):
-            with contextlib.redirect_stdout(stdout_two), contextlib.redirect_stderr(stderr_two):
-                match_main(argv)
-
-        output_one = stdout_one.getvalue()
-        output_two = stdout_two.getvalue()
-        normalized_one = re.sub(r"avg_move_ms=\d+\.\d+", "avg_move_ms=<var>", output_one)
-        normalized_two = re.sub(r"avg_move_ms=\d+\.\d+", "avg_move_ms=<var>", output_two)
-        self.assertEqual(normalized_one, normalized_two)
-        self.assertIn("Completed 1 round(s), 2 game(s).", output_one)
-        self.assertIn("default:", output_one)
-        self.assertIn("kyle:", output_one)
+        output, repeated_output = outputs
+        self.assertEqual(output, repeated_output)
+        self.assertIn("Completed 1 round(s), 2 game(s).", output)
+        self.assertIn("default:", output)
+        self.assertIn("kyle:", output)
 
     def test_match_summary_counts_partial_search_sources(self):
         fake_game = {

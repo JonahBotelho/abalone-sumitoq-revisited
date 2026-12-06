@@ -1,12 +1,16 @@
 # -*- mode: python ; coding: utf-8 -*-
 
+import os
+
+from PyInstaller.utils.hooks import collect_dynamic_libs
+
 
 a = Analysis(
     ['run.py'],
     pathex=[],
-    binaries=[],
-    datas=[('abalone\\static', 'abalone\\static')],
-    hiddenimports=[],
+    binaries=collect_dynamic_libs('abalone'),
+    datas=[(os.path.join('abalone', 'static'), os.path.join('abalone', 'static'))],
+    hiddenimports=['abalone._native'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

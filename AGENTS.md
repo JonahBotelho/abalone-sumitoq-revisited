@@ -57,8 +57,13 @@ Preserve these constraints when working on the engine and hosting.
 | `abalone/game/` | Python board, session, and mode config, terminal gameplay, match and duel orchestration, and HTTP server with static assets and JSON routes |
 | `abalone/state_space.py` | Native-backed legal move generation and state-space tooling |
 | `abalone/static/` | UI in `index.html`, `script.js`, and `style.css`, browser session in `session.js`, Web Worker in `engine-worker.js`, exported presets in `agents.json`, and the two engines under `wasm/` |
-| `scripts/` | `build_wasm.py` builds both Wasm engines and calls `export_agents.py` to serialize the Python registry |
+| `scripts/` | `build_wasm.py` builds both Wasm engines, `export_agents.py` serializes the Python registry, and `benchmark_native.py` compares native builds |
 | `vercel.json` | Serves `abalone/static` with isolation headers and the Wasm MIME type |
+
+## Build & Artifact Packaging
+
+- WebAssembly bundles use `python scripts/build_wasm.py`. The build writes to `abalone/static/wasm/` and refreshes `abalone/static/agents.json`.
+- The Windows executable uses `python -m PyInstaller --noconfirm --clean SumitoQ.spec` after building the native extension. Git ignores the output at `dist/SumitoQ.exe`.
 
 ## Implemented API Surface
 

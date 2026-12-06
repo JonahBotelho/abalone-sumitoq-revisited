@@ -12,6 +12,9 @@ import sys
 from time import perf_counter
 import unittest
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_ROOT))
+
 
 PRESETS = {
     "standard": "tournament-standard",
@@ -272,7 +275,11 @@ def main():
     elif args.command == "time":
         write_rows(benchmark(args), args.output)
     else:
-        suite = unittest.defaultTestLoader.discover("tests", pattern=args.pattern)
+        suite = unittest.defaultTestLoader.discover(
+            start_dir=str(REPO_ROOT / "tests"),
+            pattern=args.pattern,
+            top_level_dir=str(REPO_ROOT),
+        )
         return 0 if unittest.TextTestRunner(verbosity=1).run(suite).wasSuccessful() else 1
     return 0
 

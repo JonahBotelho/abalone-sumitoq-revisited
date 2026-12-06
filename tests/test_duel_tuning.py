@@ -46,11 +46,8 @@ class _FakeExecutor:
 def _agents(*agent_ids):
     return [SimpleNamespace(id=agent_id) for agent_id in agent_ids]
 
-def _workspace_temp_dir(name):
-    path = Path('tests') / '_tmp' / name
-    shutil.rmtree(path, ignore_errors=True)
-    path.mkdir(parents=True, exist_ok=True)
-    return path
+def _temp_dir(name):
+    return Path(tempfile.mkdtemp(prefix=f"abalone-tuning-{name}-"))
 
 
 def _feature_snapshot(**overrides):
@@ -519,8 +516,8 @@ class AdaptiveGauntletTests(unittest.TestCase):
         announcements_one = []
         announcements_two = []
 
-        temp_one = _workspace_temp_dir("deterministic-one")
-        temp_two = _workspace_temp_dir("deterministic-two")
+        temp_one = _temp_dir("deterministic-one")
+        temp_two = _temp_dir("deterministic-two")
         try:
             with mock.patch.object(
                 gauntlet,
@@ -604,7 +601,7 @@ class AdaptiveGauntletTests(unittest.TestCase):
 
     def test_new_tuning_run_persists_opponent_depths_and_expanded_schedule(self):
         agents = _agents("target", "opponent")
-        temp_dir = _workspace_temp_dir("persist-opponent-depths")
+        temp_dir = _temp_dir("persist-opponent-depths")
         try:
             with mock.patch.object(
                 gauntlet,
@@ -657,7 +654,7 @@ class AdaptiveGauntletTests(unittest.TestCase):
             on_game_complete(1, len(scheduled_games), game)
             raise KeyboardInterrupt
 
-        temp_dir = _workspace_temp_dir("interrupt-resume")
+        temp_dir = _temp_dir("interrupt-resume")
         try:
             with mock.patch.object(
                 gauntlet,
@@ -718,7 +715,7 @@ class AdaptiveGauntletTests(unittest.TestCase):
 
     def test_resume_without_opponent_depths_keeps_legacy_single_depth_schedule(self):
         agents = _agents("target", "opponent")
-        temp_dir = _workspace_temp_dir("legacy-depth-resume")
+        temp_dir = _temp_dir("legacy-depth-resume")
         scheduled_depths = []
         try:
             with mock.patch.object(
@@ -780,7 +777,7 @@ class AdaptiveGauntletTests(unittest.TestCase):
             shutil.rmtree(temp_dir, ignore_errors=True)
 
     def test_resume_rejects_v1_checkpoint(self):
-        temp_dir = _workspace_temp_dir("resume-v1")
+        temp_dir = _temp_dir("resume-v1")
         try:
             checkpoint = Path(temp_dir) / "checkpoint.json"
             checkpoint.write_text(json.dumps({"version": 1, "config": {"iterations": 1}}), encoding="utf-8")
@@ -807,7 +804,7 @@ class AdaptiveGauntletTests(unittest.TestCase):
         heuristics_path = Path("abalone/ai/heuristics.py")
         before = heuristics_path.read_text(encoding="utf-8")
 
-        temp_dir = _workspace_temp_dir("no-mutate")
+        temp_dir = _temp_dir("no-mutate")
         try:
             with mock.patch.object(
                 gauntlet,

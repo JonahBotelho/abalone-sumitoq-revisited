@@ -18,8 +18,7 @@ from .teams.tournament_german_2 import AGENTS as TOURNAMENT_GERMAN_2_AGENTS
 from .teams.tournament_german_3 import AGENTS as TOURNAMENT_GERMAN_3_AGENTS
 
 ALL_AGENTS: List[AgentDefinition] = [
-    # Comment out any you dont want to use when testing in terminal
-    # DEFAULT_AGENT,
+    DEFAULT_AGENT,
     *KYLE_AGENTS,
     *ABDULLAH_AGENTS,
     *COLE_AGENTS,

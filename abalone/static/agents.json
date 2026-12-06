@@ -1,6 +1,25 @@
 {
   "agents": [
     {
+      "default_depth": 2,
+      "id": "default",
+      "label": "Default",
+      "max_quiescence_depth": 0,
+      "owner": "Shared",
+      "tie_break": "lexicographic",
+      "weights": [
+        50000.0,
+        40.0,
+        35.0,
+        30.0,
+        70.0,
+        50.0,
+        120.0,
+        20.0,
+        25.0
+      ]
+    },
+    {
       "default_depth": 6,
       "id": "kyle",
       "label": "Kyle",
@@ -210,8 +229,8 @@
       ]
     }
   ],
-  "default_black_ai_id": "kyle",
-  "default_white_ai_id": "kyle",
+  "default_black_ai_id": "default",
+  "default_white_ai_id": "default",
   "feature_order": [
     "marble",
     "center",
