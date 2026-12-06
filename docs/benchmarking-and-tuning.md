@@ -1,0 +1,153 @@
+# Benchmarking & Adaptive Tuning
+
+This guide covers head-to-head matches (`run.py match`), duels and gauntlets (`run.py duel`), checkpointed adaptive weight tuning, and native engine profiling.
+
+## Head-to-Head Match Mode (`run.py match`)
+
+Compare two presets over side-swapped rounds (one round = two games with colors swapped):
+
+```bash
+python run.py match \
+  --black-ai default \
+  --white-ai cole \
+  --rounds 3 \
+  --depth 2 \
+  --move-time-s 5 \
+  --max-moves 50 \
+  --seed 7 \
+  --jobs 4
+```
+
+### Flags
+
+| Flag | Meaning |
+|------|---------|
+| `--black-ai` | Preset assigned to Black in game 1 of each round |
+| `--white-ai` | Preset assigned to White in game 1 of each round |
+| `--rounds` | Number of side-swapped rounds |
+| `--depth` | Shared search-depth override (`1–10`); omit to use each preset's default depth |
+| `--layout` | `standard`, `belgian_daisy`, or `german_daisy` |
+| `--move-time-s` | Per-turn time limit in seconds for both colors |
+| `--max-moves` | Move cap before draw/tiebreak |
+| `--seed` | Base seed for reproducible random Black openings |
+| `--jobs` | Worker process count (defaults to CPU count; use `1` for serial execution) |
+
+The summary reports wins, losses, draws, total captures, partial search count (`timeout_partial` / fallback outcomes), average move time, and average completed depth.
+
+---
+
+## Duel & One-vs-All Gauntlet (`run.py duel`)
+
+### Single Duel
+
+```bash
+python run.py duel --black-ai default --white-ai cole --depth 2
+```
+
+Plays one AI-vs-AI game and prints the winner, score, move count, time usage, and active heuristic weights for both sides.
+
+### One-vs-All Gauntlet
+
+```bash
+python run.py duel --agent jonah --all-opponents --depth 2 --jobs 4
+```
+
+- Plays the target agent against every other registered agent twice (once as Black, once as White).
+- `--jobs` defaults to the host CPU count; pass `--jobs 1` for serial execution.
+- Displays a live `stderr` progress bar and sorts completed games back into schedule order before reporting.
+
+---
+
+## Adaptive Heuristic Tuning
+
+```bash
+python run.py duel \
+  --agent jonah \
+  --all-opponents \
+  --tune \
+  --iterations 20 \
+  --depth 2 \
+  --layout standard \
+  --move-time-s 5 \
+  --max-moves 80 \
+  --seed 7 \
+  --jobs 4
+```
+
+### How Each Iteration Works
+
+1. Runs a side-swapped gauntlet for the target agent against all registered opponents.
+2. Analyzes each game using heuristic feature telemetry and search diagnostics.
+3. Aggregates root-cause signals for losses and weak draws (`edge_exposure`, `fragmentation`, `mobility_collapse`, `weak_push_threat`, `poor_center_control`, `material_loss`, and `search_instability`).
+4. Updates candidate weights and persists a checkpoint before advancing to the next iteration.
+
+### Tuning Flags
+
+| Flag | Meaning |
+|------|---------|
+| `--agent` | Tuned preset ID for fresh tuning runs |
+| `--all-opponents` | Required for gauntlet and tuning modes |
+| `--tune` | Enable adaptive heuristic tuning |
+| `--iterations` | Total tuning iterations to run |
+| `--resume-from` | Resume from an existing `checkpoint.json` |
+| `--depth` | Shared search-depth override; omit to use each preset's default depth |
+| `--layout` | `standard`, `belgian_daisy`, or `german_daisy` |
+| `--move-time-s` | Per-turn time limit for both colors |
+| `--max-moves` | Move cap before draw/tiebreak |
+| `--seed` | Base seed for reproducible random Black openings |
+| `--jobs` | Worker process count for parallel games |
+
+### Tuning Artifacts
+
+Each run writes checkpoint and telemetry logs under:
+
+```text
+abalone/eval_runs/<agent>/<config-slug>/<timestamp>/
+```
+
+| File | Purpose |
+|------|---------|
+| `checkpoint.json` | Source of truth for baseline, current, and best weights, config, progress, and latest analyses |
+| `matches.jsonl` | One JSON line per completed game with telemetry summaries and inferred reasons |
+| `iterations.jsonl` | One JSON line per completed iteration with score tuple, accepted/rejected status, and weight deltas |
+
+Notes:
+- Tuning never modifies `abalone/ai/presets.py` or `abalone/ai/heuristics.py`; candidate weights stay in checkpoint files.
+- Interrupting a run (`Ctrl+C`) flushes current progress to `checkpoint.json`. Resume with `--resume-from <path/to/checkpoint.json>`.
+- `current_weights` are the candidate weights being evaluated; `best_weights` are the strongest profile seen so far under the optimizer's full tie-break ordering.
+
+### Reading the Final Summary
+
+```text
+Final summary:
+Time elapsed: 10m42s
+Iterations completed: 10
+Layout: belgian_daisy
+Agent: tournament-belgian-1
+Max moves: 80
+
+Average win rate 60.00%
+Best win rate 80.00% (Iterations, 2, 4, 7)
+
+Best heuristic:
+marble 50000.000->50284.038 (+284.038, x1.006)
+...
+```
+
+- `Average win rate`: mean win rate across all completed iterations.
+- `Best win rate`: peak win rate and every iteration that achieved it.
+- `Best heuristic`: the single strongest profile in `best_weights` (by full optimizer tie-break ordering, not averaged), shown as a delta and multiplier from the baseline heuristic.
+
+---
+
+## Native Profiling & Build Comparison
+
+- **Application-level search profile:**
+  ```bash
+  python run.py profile --depth 4 --max-moves 4 --opening-seed 7 --top 20
+  ```
+- **Cross-build native parity & paired timing (`scripts/benchmark_native.py`):**
+  Compares separate `setup.py build_ext --build-lib <dir>` outputs on a deterministic position corpus, move/score replay diffs, and paired opening timings:
+  ```bash
+  python scripts/benchmark_native.py --help
+  ```
