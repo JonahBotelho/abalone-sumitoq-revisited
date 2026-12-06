@@ -1,16 +1,14 @@
-from math import inf
 import contextlib
 import io
 import os
 import threading
-import time
 import unittest
 from unittest import mock
 
 from abalone import native
 from abalone.ai.agent import choose_move, choose_move_with_info
 from abalone.ai.heuristics import evaluate_board
-from abalone.ai.minimax import TT_MODE_QUIESCENCE, _make_tt_key, _quiescence, SearchResult
+from abalone.ai.minimax import SearchResult
 from abalone.ai.types import AgentConfig, AgentDefinition
 from abalone.game.board import BLACK, WHITE, Board
 from abalone.game.config import GameConfig, MODE_AVA, MODE_HVA
@@ -129,7 +127,6 @@ class AgentRuntimeTests(unittest.TestCase):
         board.clear()
         board.cells[(4, 5)] = BLACK
         board.cells[(8, 9)] = WHITE
-        board.recompute_zhash()
 
         session = GameSession(
             config=GameConfig(
@@ -363,68 +360,22 @@ class AgentRuntimeTests(unittest.TestCase):
         self.assertEqual(recorded_depths, [(WHITE, 4)])
         self.assertEqual(ai_move["search"]["depth"], 4)
 
-    def test_timeout_can_return_completed_depth_result(self):
+    def test_search_rejects_unweighted_evaluator(self):
         board = Board()
         board.setup_standard()
-
-        # Charge each evaluation a fixed amount of search time to avoid scheduler jitter.
-        search_time = 0.0
-
-        def slow_eval(current_board, player):
-            nonlocal search_time
-            search_time += 0.001
-            return evaluate_board(current_board, player)
-
         agent = AgentDefinition(
-            id="slow-depth",
-            label="Slow Depth",
+            id="unweighted",
+            label="Unweighted",
             owner="Test",
-            evaluator=slow_eval,
-            default_depth=4,
-        )
-        started = time.perf_counter()
-        with mock.patch("abalone.ai.minimax.time", perf_counter=lambda: search_time):
-            result = choose_move_with_info(
-                board,
-                BLACK,
-                agent=agent,
-                config=AgentConfig(depth=4, time_budget_ms=60),
-            )
-        elapsed_ms = (time.perf_counter() - started) * 1000.0
-
-        self.assertTrue(board.is_legal_move(result.move, BLACK))
-        self.assertTrue(result.timed_out)
-        self.assertEqual(result.decision_source, "timeout_partial")
-        self.assertGreaterEqual(result.completed_depth, 1)
-        self.assertLess(result.completed_depth, result.depth)
-        self.assertLess(elapsed_ms, 600.0)
-
-    def test_timeout_fallback_returns_ordered_legal_move_when_no_depth_finishes(self):
-        board = Board()
-        board.setup_standard()
-
-        def very_slow_eval(current_board, player):
-            time.sleep(0.01)
-            return evaluate_board(current_board, player)
-
-        agent = AgentDefinition(
-            id="slow-fallback",
-            label="Slow Fallback",
-            owner="Test",
-            evaluator=very_slow_eval,
-            default_depth=2,
-        )
-        result = choose_move_with_info(
-            board,
-            BLACK,
-            agent=agent,
-            config=AgentConfig(depth=2, time_budget_ms=1),
+            evaluator=lambda board, player: 0.0,
+            default_depth=1,
         )
 
-        self.assertTrue(board.is_legal_move(result.move, BLACK))
-        self.assertTrue(result.timed_out)
-        self.assertEqual(result.decision_source, "timeout_fallback_partial")
-        self.assertEqual(result.completed_depth, 0)
+        with self.assertRaisesRegex(
+            ValueError,
+            r"^AI agent 'unweighted' evaluator must expose heuristic weights for native search\.$",
+        ):
+            choose_move_with_info(board, WHITE, agent=agent)
 
     def test_direct_search_caps_depth_to_remaining_game_moves(self):
         board = Board()
@@ -440,32 +391,6 @@ class AgentRuntimeTests(unittest.TestCase):
         self.assertTrue(board.is_legal_move(result.move, WHITE))
         self.assertEqual(result.depth, 2)
         self.assertEqual(result.completed_depth, 2)
-
-    def test_quiescence_does_not_extend_beyond_remaining_game_moves(self):
-        board = Board.from_compact_token(
-            "a2b,a3b,a4b,a5b,b1b,b2b,b4b,b5b,b6b,c3b,c4b,c6b,d3b,d4b,"
-            "e3w,e5w,f3w,g9w,h4w,h5w,h6w,h7w,h8w,i5w,i6w,i7w,i8w,i9w|0-0"
-        )
-        quiet_agent = AgentDefinition(
-            id="quiet",
-            label="Quiet",
-            owner="Test",
-            evaluator=evaluate_board,
-            default_depth=1,
-            max_quiescence_depth=4,
-        )
-
-        with mock.patch("abalone.ai.minimax._quiescence", side_effect=AssertionError("quiescence should not run")):
-            result = choose_move_with_info(
-                board,
-                WHITE,
-                agent=quiet_agent,
-                config=AgentConfig(depth=1, is_opening_turn=False, remaining_game_moves=1),
-            )
-
-        self.assertTrue(board.is_legal_move(result.move, WHITE))
-        self.assertEqual(result.depth, 1)
-        self.assertEqual(result.completed_depth, 1)
 
     def test_quiescence_depth_from_agent_definition_can_be_overridden_to_zero(self):
         board = Board.from_compact_token(
@@ -515,79 +440,6 @@ class AgentRuntimeTests(unittest.TestCase):
         self.assertTrue(board.is_legal_move(override_disabled.move, WHITE))
         self.assertEqual(override_disabled.move.to_notation(), plain.move.to_notation())
         self.assertEqual(override_disabled.score, plain.score)
-
-    def test_native_quiescence_matches_python_reference(self):
-        board = Board.from_compact_token(
-            "a2b,a3b,a4b,a5b,b1b,b2b,b4b,b5b,b6b,c3b,c4b,c6b,d3b,d4b,"
-            "e3w,e5w,f3w,g9w,h4w,h5w,h6w,h7w,h8w,i5w,i6w,i7w,i8w,i9w|0-0"
-        )
-        quiet_agent = AgentDefinition(
-            id="quiet",
-            label="Quiet",
-            owner="Test",
-            evaluator=evaluate_board,
-            default_depth=1,
-            max_quiescence_depth=4,
-        )
-        config = AgentConfig(depth=1, is_opening_turn=False)
-
-        with mock.patch("abalone.ai.minimax._FORCE_WEIGHTED_SEARCH_PATH", "python"):
-            expected = choose_move_with_info(board, WHITE, agent=quiet_agent, config=config)
-        with mock.patch("abalone.ai.minimax._FORCE_WEIGHTED_SEARCH_PATH", "native"):
-            actual = choose_move_with_info(board, WHITE, agent=quiet_agent, config=config)
-
-        self.assertTrue(board.is_legal_move(actual.move, WHITE))
-        self.assertEqual(actual.move.to_notation(), expected.move.to_notation())
-        self.assertAlmostEqual(actual.score, expected.score)
-        self.assertEqual(actual.completed_depth, expected.completed_depth)
-        self.assertEqual(actual.decision_source, expected.decision_source)
-
-    def test_native_quiescence_root_candidates_match_python_reference(self):
-        board = Board.from_compact_token(
-            "a2b,a3b,a4b,a5b,b1b,b2b,b4b,b5b,b6b,c3b,c4b,c6b,d3b,d4b,"
-            "e3w,e5w,f3w,g9w,h4w,h5w,h6w,h7w,h8w,i5w,i6w,i7w,i8w,i9w|0-0"
-        )
-        quiet_agent = AgentDefinition(
-            id="quiet",
-            label="Quiet",
-            owner="Test",
-            evaluator=evaluate_board,
-            default_depth=1,
-            max_quiescence_depth=4,
-        )
-        config = AgentConfig(depth=1, is_opening_turn=False, root_candidate_limit=3)
-
-        with mock.patch("abalone.ai.minimax._FORCE_WEIGHTED_SEARCH_PATH", "python"):
-            expected = choose_move_with_info(board, WHITE, agent=quiet_agent, config=config)
-        with mock.patch("abalone.ai.minimax._FORCE_WEIGHTED_SEARCH_PATH", "native"):
-            actual = choose_move_with_info(board, WHITE, agent=quiet_agent, config=config)
-
-        self.assertEqual(actual.root_candidates, expected.root_candidates)
-
-    def test_native_quiescence_respects_remaining_game_moves_reference(self):
-        board = Board.from_compact_token(
-            "a2b,a3b,a4b,a5b,b1b,b2b,b4b,b5b,b6b,c3b,c4b,c6b,d3b,d4b,"
-            "e3w,e5w,f3w,g9w,h4w,h5w,h6w,h7w,h8w,i5w,i6w,i7w,i8w,i9w|0-0"
-        )
-        quiet_agent = AgentDefinition(
-            id="quiet",
-            label="Quiet",
-            owner="Test",
-            evaluator=evaluate_board,
-            default_depth=1,
-            max_quiescence_depth=4,
-        )
-        config = AgentConfig(depth=1, is_opening_turn=False, remaining_game_moves=1)
-
-        with mock.patch("abalone.ai.minimax._FORCE_WEIGHTED_SEARCH_PATH", "python"):
-            expected = choose_move_with_info(board, WHITE, agent=quiet_agent, config=config)
-        with mock.patch("abalone.ai.minimax._FORCE_WEIGHTED_SEARCH_PATH", "native"):
-            actual = choose_move_with_info(board, WHITE, agent=quiet_agent, config=config)
-
-        self.assertEqual(actual.move.to_notation(), expected.move.to_notation())
-        self.assertAlmostEqual(actual.score, expected.score)
-        self.assertEqual(actual.completed_depth, expected.completed_depth)
-        self.assertEqual(actual.decision_source, expected.decision_source)
 
     def test_native_root_worker_default_tracks_low_core_hosts(self):
         native_ext = native.require_available()
@@ -639,23 +491,22 @@ class AgentRuntimeTests(unittest.TestCase):
                     agent = get_agent(agent_id)
                     config = AgentConfig(depth=depth, is_opening_turn=False)
 
-                    with mock.patch("abalone.ai.minimax._FORCE_WEIGHTED_SEARCH_PATH", "native"):
-                        with mock.patch(
-                            "abalone.ai.minimax.native_search_weighted",
-                            new=native._search_weighted_serial,
-                        ):
-                            expected = choose_move_with_info(
-                                board.copy(),
-                                player,
-                                agent=agent,
-                                config=config,
-                            )
-                        actual = choose_move_with_info(
+                    with mock.patch(
+                        "abalone.ai.minimax.native_search_weighted",
+                        new=native._search_weighted_serial,
+                    ):
+                        expected = choose_move_with_info(
                             board.copy(),
                             player,
                             agent=agent,
                             config=config,
                         )
+                    actual = choose_move_with_info(
+                        board.copy(),
+                        player,
+                        agent=agent,
+                        config=config,
+                    )
 
                     self.assertAlmostEqual(actual.score, expected.score)
                     self.assertEqual(actual.completed_depth, expected.completed_depth)
@@ -666,17 +517,16 @@ class AgentRuntimeTests(unittest.TestCase):
                             is_opening_turn=False,
                             root_candidate_limit=32,
                         )
-                        with mock.patch("abalone.ai.minimax._FORCE_WEIGHTED_SEARCH_PATH", "native"):
-                            with mock.patch(
-                                "abalone.ai.minimax.native_search_weighted",
-                                new=native._search_weighted_serial,
-                            ):
-                                reference = choose_move_with_info(
-                                    board.copy(),
-                                    player,
-                                    agent=agent,
-                                    config=candidate_config,
-                                )
+                        with mock.patch(
+                            "abalone.ai.minimax.native_search_weighted",
+                            new=native._search_weighted_serial,
+                        ):
+                            reference = choose_move_with_info(
+                                board.copy(),
+                                player,
+                                agent=agent,
+                                config=candidate_config,
+                            )
                         self.assertIsNotNone(reference.root_candidates)
                         top_score = reference.root_candidates[0]["score"]
                         top_moves = {
@@ -687,29 +537,6 @@ class AgentRuntimeTests(unittest.TestCase):
                         self.assertIn(actual.move.to_notation(), top_moves)
                     else:
                         self.assertEqual(actual.move.to_notation(), expected.move.to_notation())
-
-    def test_threaded_native_search_matches_python_reference(self):
-        fixtures = [
-            ("standard", BLACK, "default", 2),
-            ("german_daisy", BLACK, "jonah", 2),
-            ("belgian_daisy", WHITE, "kyle", 2),
-        ]
-
-        for layout, player, agent_id, depth in fixtures:
-            board = Board()
-            board.setup_layout(layout)
-            agent = get_agent(agent_id)
-            config = AgentConfig(depth=depth, is_opening_turn=False)
-
-            with mock.patch("abalone.ai.minimax._FORCE_WEIGHTED_SEARCH_PATH", "python"):
-                expected = choose_move_with_info(board, player, agent=agent, config=config)
-            with mock.patch("abalone.ai.minimax._FORCE_WEIGHTED_SEARCH_PATH", "native"):
-                actual = choose_move_with_info(board, player, agent=agent, config=config)
-
-            self.assertEqual(actual.move.to_notation(), expected.move.to_notation())
-            self.assertAlmostEqual(actual.score, expected.score)
-            self.assertEqual(actual.completed_depth, expected.completed_depth)
-            self.assertEqual(actual.decision_source, expected.decision_source)
 
     def test_native_search_completes_from_multiple_python_threads(self):
         board_token = (
@@ -734,13 +561,12 @@ class AgentRuntimeTests(unittest.TestCase):
             except Exception as exc:  # pragma: no cover - surfaced by assertion below
                 errors.append(str(exc))
 
-        with mock.patch("abalone.ai.minimax._FORCE_WEIGHTED_SEARCH_PATH", "native"):
-            threads = [threading.Thread(target=worker) for _ in range(3)]
-            for thread in threads:
-                thread.start()
-            start_gate.set()
-            for thread in threads:
-                thread.join()
+        threads = [threading.Thread(target=worker) for _ in range(3)]
+        for thread in threads:
+            thread.start()
+        start_gate.set()
+        for thread in threads:
+            thread.join()
 
         self.assertEqual(errors, [])
         self.assertEqual(len(moves), 3)
@@ -752,13 +578,12 @@ class AgentRuntimeTests(unittest.TestCase):
             "e3w,e5w,f3w,g9w,h4w,h5w,h6w,h7w,h8w,i5w,i6w,i7w,i8w,i9w|0-0"
         )
 
-        with mock.patch("abalone.ai.minimax._FORCE_WEIGHTED_SEARCH_PATH", "native"):
-            result = choose_move_with_info(
-                board,
-                WHITE,
-                agent=get_agent("default"),
-                config=AgentConfig(depth=4, is_opening_turn=False, time_budget_ms=1),
-            )
+        result = choose_move_with_info(
+            board,
+            WHITE,
+            agent=get_agent("default"),
+            config=AgentConfig(depth=4, is_opening_turn=False, time_budget_ms=1),
+        )
 
         self.assertIsNotNone(result.move)
         self.assertTrue(board.is_legal_move(result.move, WHITE))
@@ -788,65 +613,13 @@ class AgentRuntimeTests(unittest.TestCase):
         )
         config = AgentConfig(depth=1, is_opening_turn=False, remaining_game_moves=1)
 
-        with mock.patch("abalone.ai.minimax._FORCE_WEIGHTED_SEARCH_PATH", "native"):
-            quiet = choose_move_with_info(board, WHITE, agent=quiet_agent, config=config)
-            plain = choose_move_with_info(board, WHITE, agent=plain_agent, config=config)
+        quiet = choose_move_with_info(board, WHITE, agent=quiet_agent, config=config)
+        plain = choose_move_with_info(board, WHITE, agent=plain_agent, config=config)
 
         self.assertEqual(quiet.move.to_notation(), plain.move.to_notation())
         self.assertAlmostEqual(quiet.score, plain.score)
         self.assertEqual(quiet.completed_depth, plain.completed_depth)
         self.assertEqual(quiet.decision_source, plain.decision_source)
-
-    def test_quiescence_stores_and_reuses_distinct_tt_entries(self):
-        board = Board.from_compact_token(
-            "a1b,a2b,a3b,a5b,b1b,b2b,b3b,b4b,b5b,b6b,c3b,d4b,d5b,e5b,"
-            "f5w,g4w,g5w,g7w,h4w,h5w,h6w,h7w,h8w,h9w,i5w,i7w,i8w,i9w|0-0"
-        )
-        tt = {}
-        q_key = _make_tt_key(board, WHITE, TT_MODE_QUIESCENCE)
-        full_key = _make_tt_key(board, WHITE)
-
-        first_stats = {"nodes": 0}
-        first_score, first_move = _quiescence(
-            board,
-            WHITE,
-            WHITE,
-            4,
-            None,
-            -inf,
-            inf,
-            evaluate_board,
-            "lexicographic",
-            None,
-            first_stats,
-            tt,
-        )
-        second_stats = {"nodes": 0}
-        second_score, second_move = _quiescence(
-            board,
-            WHITE,
-            WHITE,
-            4,
-            None,
-            -inf,
-            inf,
-            evaluate_board,
-            "lexicographic",
-            None,
-            second_stats,
-            tt,
-        )
-
-        self.assertIn(q_key, tt)
-        self.assertNotEqual(q_key, full_key)
-        self.assertNotIn(full_key, tt)
-        if first_move is None:
-            self.assertIsNone(second_move)
-        else:
-            self.assertEqual(first_move.to_notation(), second_move.to_notation())
-        self.assertEqual(first_score, second_score)
-        self.assertGreater(first_stats["nodes"], 1)
-        self.assertEqual(second_stats["nodes"], 1)
 
     def test_repetition_avoidance_breaks_loop(self):
         session = GameSession(config=GameConfig(mode=MODE_AVA, ai_depth=1), opening_seed=3)

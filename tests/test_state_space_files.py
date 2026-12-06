@@ -228,20 +228,18 @@ class StateSpaceFileTests(unittest.TestCase):
         self.assertEqual(player, BLACK)
         self.assertEqual(len(actual), 3)
 
-    def test_generated_moves_pass_full_and_fast_validators(self):
+    def test_generated_moves_pass_board_validation(self):
         board, player = load_position_list_state(SAMPLE_INPUT)
 
         for move in generate_legal_moves(board, player):
-            self.assertTrue(board.is_generated_move_legal(move, player))
             self.assertTrue(board.is_legal_move(move, player))
 
-    def test_generated_moves_pass_full_and_fast_validators_on_standard_board(self):
+    def test_generated_moves_pass_board_validation_on_standard_board(self):
         board = Board()
         board.setup_standard()
 
         for player in (BLACK, WHITE):
             for move in generate_legal_moves(board, player):
-                self.assertTrue(board.is_generated_move_legal(move, player))
                 self.assertTrue(board.is_legal_move(move, player))
 
     def test_state_space_fixture_files_preserve_exact_move_and_state_order(self):

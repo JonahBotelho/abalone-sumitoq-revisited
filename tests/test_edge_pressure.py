@@ -18,7 +18,6 @@ def _board_with_positions(black_positions, white_positions):
         board.cells[str_to_pos(pos)] = BLACK
     for pos in white_positions:
         board.cells[str_to_pos(pos)] = WHITE
-    board.recompute_zhash()
     return board
 
 

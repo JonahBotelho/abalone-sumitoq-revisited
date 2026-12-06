@@ -25,17 +25,12 @@ class TerminalSearchTests(unittest.TestCase):
             if child.score[BLACK] >= 6:
                 winning_moves.append(move.to_notation())
 
-        original_force_path = minimax._FORCE_WEIGHTED_SEARCH_PATH
-        minimax._FORCE_WEIGHTED_SEARCH_PATH = "python"
-        try:
-            result = choose_move_with_info(
-                board,
-                BLACK,
-                agent=agent,
-                config=AgentConfig(depth=3),
-            )
-        finally:
-            minimax._FORCE_WEIGHTED_SEARCH_PATH = original_force_path
+        result = choose_move_with_info(
+            board,
+            BLACK,
+            agent=agent,
+            config=AgentConfig(depth=3),
+        )
 
         self.assertEqual(set(winning_moves), {"2:g7i9", "3:f6i9"})
         self.assertIsNotNone(result.move)

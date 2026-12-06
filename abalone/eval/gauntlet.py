@@ -1080,7 +1080,6 @@ def _load_board_from_input(path: Path) -> Tuple[Board, int]:
             pos = token[:-1]
             color = token[-1].lower()
             board.cells[(ord(pos[0].lower()) - ord("a"), int(pos[1:]))] = BLACK if color == "b" else WHITE
-    board.recompute_zhash()
     return board, player
 
 

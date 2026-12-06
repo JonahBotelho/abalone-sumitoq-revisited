@@ -124,7 +124,6 @@ class NativeRegressionTests(unittest.TestCase):
         ):
             for cell in cells.split():
                 board.cells[str_to_pos(cell)] = player
-        board.recompute_zhash()
 
         features = [
             native.evaluate_weighted(board, BLACK, [float(index == active) for index in range(9)])

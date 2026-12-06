@@ -4,6 +4,7 @@ from collections import deque
 from typing import Callable, Dict, List, Set, Tuple
 
 from ..game.board import BLACK, WHITE, Board, DIRECTIONS, VALID_POSITIONS, is_valid, Position
+from ..native import evaluate_weighted as native_evaluate_weighted
 
 CENTER = (4, 5)
 
@@ -35,17 +36,6 @@ WEIGHT_TUNING_RULES = {
     "mobility": {"step": 0.18, "min_multiplier": 0.20, "max_multiplier": 3.50},
     "stability": {"step": 0.16, "min_multiplier": 0.20, "max_multiplier": 3.00},
 }
-
-_NATIVE_EVALUATE_WEIGHTED = None
-
-
-def _get_native_evaluate_weighted():
-    global _NATIVE_EVALUATE_WEIGHTED
-    if _NATIVE_EVALUATE_WEIGHTED is None:
-        from ..native import evaluate_weighted as native_evaluate_weighted
-
-        _NATIVE_EVALUATE_WEIGHTED = native_evaluate_weighted
-    return _NATIVE_EVALUATE_WEIGHTED
 
 
 def _opponent(player: int) -> int:
@@ -227,60 +217,6 @@ def weights_from_multipliers(
     return weights
 
 
-def marble_advantage(player_marbles: List[Position], opp_marbles: List[Position]) -> float:
-    """Difference in marble count."""
-    return float(len(player_marbles) - len(opp_marbles))
-
-
-def center_control(player_marbles: List[Position], opp_marbles: List[Position]) -> float:
-    """Prefer marbles closer to center, squared to heavily penalize edges."""
-    return float(_center_distance_sum(opp_marbles) - _center_distance_sum(player_marbles))
-
-
-def cohesion(player_marbles: Set[Position], opp_marbles: Set[Position]) -> float:
-    """Friendly adjacency count."""
-    def adjacency(marbles):
-        score = 0
-        for r, c in marbles:
-            for dr, dc in DIRECTIONS:
-                if (r + dr, c + dc) in marbles:
-                    score += 1
-        return score
-
-    return float(adjacency(player_marbles) - adjacency(opp_marbles))
-
-
-def largest_cluster(player_marbles: Set[Position], opp_marbles: Set[Position]) -> float:
-    """Largest connected group size."""
-    def cluster_size(marbles):
-        visited = set()
-        largest = 0
-
-        for marble in marbles:
-            if marble in visited:
-                continue
-
-            queue = deque([marble])
-            visited.add(marble)
-            size = 0
-
-            while queue:
-                r, c = queue.popleft()
-                size += 1
-
-                for dr, dc in DIRECTIONS:
-                    next_pos = (r + dr, c + dc)
-                    if next_pos in marbles and next_pos not in visited:
-                        visited.add(next_pos)
-                        queue.append(next_pos)
-
-            largest = max(largest, size)
-
-        return largest
-
-    return float(cluster_size(player_marbles) - cluster_size(opp_marbles))
-
-
 def _edge_profile(marbles: List[Position]) -> Tuple[int, int]:
     """Return combined edge-risk and rim-pressure points from one pass."""
     risk_points = 0
@@ -371,26 +307,10 @@ def mobility(player_marbles: Set[Position], opp_marbles: Set[Position]) -> float
     return float(freedom(player_marbles) - freedom(opp_marbles))
 
 
-def stability(player_marbles: Set[Position], opp_marbles: Set[Position]) -> float:
-    """Pieces supported by friendly neighbors."""
-    def stable(marbles):
-        count = 0
-        for r, c in marbles:
-            support = 0
-            for dr, dc in DIRECTIONS:
-                if (r + dr, c + dc) in marbles:
-                    support += 1
-            if support >= 2:
-                count += 1
-        return count
-
-    return float(stable(player_marbles) - stable(opp_marbles))
-
-
 def evaluate_with_weights(board: Board, player: int, weights: Dict[str, float]) -> float:
     """Score a board using the compiled native evaluator."""
     resolved_weights = normalize_weights(weights)
-    return _get_native_evaluate_weighted()(
+    return native_evaluate_weighted(
         board,
         player,
         (resolved_weights.get(key, 0.0) for key in FEATURE_ORDER),

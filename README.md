@@ -187,7 +187,7 @@ abalone/
     agent.py            # Opening rule + choose_move(...) interface
     defaults.py         # Shared default AI preset
     heuristics.py       # Feature order, weight normalization, native-backed evaluators
-    minimax.py          # Native search adapter (+ Python reference path)
+    minimax.py          # Native search adapter
     presets.py          # Built-in team & tournament presets and weights
     registry.py         # Preset lookup, metadata export, runtime weight overrides
     types.py            # AgentDefinition + AgentConfig

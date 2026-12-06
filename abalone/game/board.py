@@ -18,7 +18,6 @@ Board layout:
             @ @ @ @ @           a
 """
 
-import random as _random
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Set, Tuple
 
@@ -57,13 +56,6 @@ OPPOSITE_DIRECTION: Dict[Direction, Direction] = {
     for direction in DIRECTIONS
 }
 
-# 3 axes (pairs of opposite directions)
-AXES = [
-    ((0, 1), (0, -1)),    # E-W
-    ((1, 0), (-1, 0)),    # NW-SE
-    ((1, 1), (-1, -1)),   # NE-SW
-]
-
 
 def _build_valid_positions() -> Set[Position]:
     """Build the canonical set of playable coordinates on the Abalone hex board."""
@@ -100,25 +92,6 @@ def _build_neighbor_table() -> Dict[Position, Tuple[Optional[Position], ...]]:
 
 
 NEIGHBOR_TABLE: Dict[Position, Tuple[Optional[Position], ...]] = _build_neighbor_table()
-
-
-# --- Zobrist Hashing ---
-# Pre-computed random numbers for incrementally-maintained board hashing.
-# keyed by (position, color) -> random 64-bit int.
-
-def _build_zobrist_table() -> Dict[Tuple[Position, int], int]:
-    """Build a deterministic Zobrist random table for all (position, color) pairs."""
-    rng = _random.Random(0xABA10E)  # fixed seed for determinism
-    table: Dict[Tuple[Position, int], int] = {}
-    for pos in sorted(VALID_POSITIONS):
-        for color in (BLACK, WHITE):
-            table[(pos, color)] = rng.getrandbits(64)
-    # Side-to-move keys
-    table[('side', BLACK)] = rng.getrandbits(64)
-    table[('side', WHITE)] = rng.getrandbits(64)
-    return table
-
-ZOBRIST: Dict = _build_zobrist_table()
 
 
 def pos_to_str(pos: Position) -> str:
@@ -380,15 +353,6 @@ class Board:
         """Initialize an empty board and zeroed capture score."""
         self.cells: Dict[Position, int] = {pos: EMPTY for pos in VALID_POSITIONS}
         self.score: Dict[int, int] = {BLACK: 0, WHITE: 0}
-        self.zhash: int = 0  # Zobrist hash maintained incrementally
-
-    def recompute_zhash(self):
-        """Recompute Zobrist hash from scratch (used after bulk setup)."""
-        h = 0
-        for pos, color in self.cells.items():
-            if color != EMPTY:
-                h ^= ZOBRIST[(pos, color)]
-        self.zhash = h
 
     def setup_standard(self):
         """Set marbles to the standard Abalone starting position."""
@@ -397,7 +361,6 @@ class Board:
             self.cells[pos] = BLACK
         for pos in STANDARD_WHITE:
             self.cells[pos] = WHITE
-        self.recompute_zhash()
 
     def setup_layout(self, name: str):
         """Set up board using a named layout."""
@@ -409,21 +372,18 @@ class Board:
             self.cells[pos] = BLACK
         for pos in white_positions:
             self.cells[pos] = WHITE
-        self.recompute_zhash()
 
     def clear(self):
         """Remove all marbles and reset scores."""
         for pos in ORDERED_VALID_POSITIONS:
             self.cells[pos] = EMPTY
         self.score = {BLACK: 0, WHITE: 0}
-        self.zhash = 0
 
     def copy(self) -> 'Board':
-        """Create a deep copy of board cells, score state, and Zobrist hash."""
+        """Create a deep copy of board cells and scores."""
         b = Board()
         b.cells = dict(self.cells)
         b.score = dict(self.score)
-        b.zhash = self.zhash
         return b
 
     def to_compact_token(self) -> str:
@@ -457,7 +417,6 @@ class Board:
         if score_part:
             black_score, white_score = score_part.split("-", 1)
             board.score = {BLACK: int(black_score), WHITE: int(white_score)}
-        board.recompute_zhash()
         return board
 
     def get(self, pos: Position) -> Optional[int]:
@@ -482,33 +441,6 @@ class Board:
         if not self._marbles_in_line(move.marbles):
             return False
         return self._is_directionally_legal(move, player)
-
-    def is_generated_move_legal(self, move: Move, player: int) -> bool:
-        """Validate a generated move when ownership and formation are already guaranteed."""
-        return self._is_directionally_legal(move, player)
-
-    def is_generated_move_legal_raw(
-        self,
-        marbles: Tuple[Position, ...],
-        direction: Direction,
-        player: int,
-    ) -> bool:
-        """Validate a generated move candidate without constructing a `Move` first."""
-        direction_index = DIRECTION_INDEX[direction]
-        count = len(marbles)
-        if count <= 1:
-            return self._check_single_raw(marbles[0], direction_index)
-
-        line_dir = (
-            marbles[1][0] - marbles[0][0],
-            marbles[1][1] - marbles[0][1],
-        )
-        if direction == line_dir or direction == OPPOSITE_DIRECTION.get(line_dir, opposite_dir(line_dir)):
-            leading = marbles[-1] if direction == line_dir else marbles[0]
-            opponent = WHITE if player == BLACK else BLACK
-            return self._check_inline_raw(leading, count, direction_index, player, opponent)
-
-        return self._check_broadside_raw(marbles, direction_index)
 
     def _owns_marbles(self, marbles: Tuple[Position, ...], player: int) -> bool:
         """Return whether all selected coordinates belong to the given player."""
@@ -538,12 +470,6 @@ class Board:
         if move.is_inline:
             return self._check_inline_raw(move._leading, move.count, DIRECTION_INDEX[move.direction], player, opponent)
         return self._check_broadside_raw(move.marbles, DIRECTION_INDEX[move.direction])
-
-    def _check_single_raw(self, marble: Position, direction_index: int) -> bool:
-        """Validate a generated single-marble move."""
-        cells = self.cells
-        ahead = NEIGHBOR_TABLE[marble][direction_index]
-        return ahead is not None and cells[ahead] == EMPTY
 
     def _check_inline_raw(
         self,
@@ -598,11 +524,6 @@ class Board:
 
     # --- Apply move ---
 
-    def _zhash_set(self, pos: Position, color: int):
-        """XOR a (pos, color) pair into the Zobrist hash."""
-        if color != EMPTY:
-            self.zhash ^= ZOBRIST[(pos, color)]
-
     def apply_move(self, move: Move, player: int) -> dict:
         """Apply move, mutating the board. Returns result info."""
         result = {'pushed': [], 'pushoff': False}
@@ -614,88 +535,6 @@ class Board:
             self._apply_broadside(move, player)
 
         return result
-
-    def apply_move_undo(self, move: Move, player: int) -> dict:
-        """Apply move and return an undo token for fast rollback in search.
-
-        The undo token captures all cell changes and score deltas so that
-        ``undo_move`` can restore the board without allocating a copy.
-        """
-        opponent = WHITE if player == BLACK else BLACK
-        # snapshot changes for undo
-        old_cells: List[Tuple[Position, int]] = []
-        old_score_player = self.score[player]
-        old_score_opponent = self.score[opponent]
-        old_zhash = self.zhash
-
-        cells = self.cells
-        d = move.direction
-        direction_index = DIRECTION_INDEX[d]
-        if move.is_inline:
-            # Find pushed opponent marbles
-            pushed = []
-            pos = NEIGHBOR_TABLE[move._leading][direction_index]
-            while pos is not None and cells[pos] == opponent:
-                pushed.append(pos)
-                pos = NEIGHBOR_TABLE[pos][direction_index]
-
-            # Handle push-off
-            pushoff = pushed and pos is None
-            if pushoff:
-                self.score[player] += 1
-
-            # Move pushed (farthest first)
-            for i in range(len(pushed) - 1, -1, -1):
-                p = pushed[i]
-                old_cells.append((p, cells[p]))
-                self._zhash_set(p, cells[p])  # remove old
-                dest = NEIGHBOR_TABLE[p][direction_index]
-                if dest is not None:
-                    old_cells.append((dest, cells[dest]))
-                    cells[dest] = opponent
-                    self._zhash_set(dest, opponent)  # add new
-                cells[p] = EMPTY
-
-            # Move own marbles (leading first)
-            for marble in reversed(move._ordered_marbles):
-                old_cells.append((marble, cells[marble]))
-                self._zhash_set(marble, cells[marble])  # remove old
-                dest = NEIGHBOR_TABLE[marble][direction_index]
-                old_cells.append((dest, cells[dest]))
-                cells[dest] = player
-                self._zhash_set(dest, player)  # add new
-                cells[marble] = EMPTY
-        else:
-            # Broadside
-            for m in move.marbles:
-                old_cells.append((m, cells[m]))
-                self._zhash_set(m, cells[m])  # remove old
-                cells[m] = EMPTY
-            for m in move.marbles:
-                dest = NEIGHBOR_TABLE[m][direction_index]
-                old_cells.append((dest, cells[dest]))
-                cells[dest] = player
-                self._zhash_set(dest, player)  # add new
-
-        return {
-            'old_cells': old_cells,
-            'player': player,
-            'opponent': opponent,
-            'old_score_p': old_score_player,
-            'old_score_o': old_score_opponent,
-            'old_zhash': old_zhash,
-        }
-
-    def undo_move(self, undo_info: dict):
-        """Restore board from undo token produced by apply_move_undo."""
-        player = undo_info['player']
-        opponent = undo_info['opponent']
-        # Restore cells in reverse order
-        for pos, val in reversed(undo_info['old_cells']):
-            self.cells[pos] = val
-        self.score[player] = undo_info['old_score_p']
-        self.score[opponent] = undo_info['old_score_o']
-        self.zhash = undo_info['old_zhash']
 
     def _apply_inline(self, move: Move, player: int, opponent: int, result: dict):
         """Apply an inline move, including pushes and potential push-off scoring."""
@@ -720,21 +559,15 @@ class Board:
         # Move pushed opponent marbles (farthest first)
         for i in range(len(pushed) - 1, -1, -1):
             p = pushed[i]
-            self._zhash_set(p, cells[p])
             dest = NEIGHBOR_TABLE[p][direction_index]
             if dest is not None:
-                self._zhash_set(dest, cells[dest])
                 cells[dest] = opponent
-                self._zhash_set(dest, opponent)
             cells[p] = EMPTY
 
         # Move own marbles (leading first to avoid overwriting)
         for marble in reversed(move._ordered_marbles):
-            self._zhash_set(marble, cells[marble])
             dest = NEIGHBOR_TABLE[marble][direction_index]
-            self._zhash_set(dest, cells[dest])
             cells[dest] = player
-            self._zhash_set(dest, player)
             cells[marble] = EMPTY
 
     def _apply_broadside(self, move: Move, player: int):
@@ -743,12 +576,10 @@ class Board:
         direction_index = DIRECTION_INDEX[move.direction]
         # Clear old, set new (safe because broadside dests are always empty)
         for m in move.marbles:
-            self._zhash_set(m, cells[m])
             cells[m] = EMPTY
         for m in move.marbles:
             dest = NEIGHBOR_TABLE[m][direction_index]
             cells[dest] = player
-            self._zhash_set(dest, player)
 
     # --- Display ---
 
