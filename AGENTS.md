@@ -60,13 +60,13 @@ Preserve these constraints when working on the engine and hosting.
 | `abalone/game/` | Python board, move input validation, session and mode config, terminal gameplay, and HTTP server with static assets and JSON routes |
 | `abalone/state_space.py` | Position-list expansion, verification, and file I/O with fixtures in `tests/fixtures/state_space/` |
 | `abalone/static/` | UI in `index.html`, `script.js`, and `style.css`, browser session in `session.js`, Web Worker in `engine-worker.js`, exported presets in `agents.json`, and the two engines under `wasm/` |
-| `scripts/` | `build_wasm.py` builds both Wasm engines, `export_agents.py` serializes the Python registry, and `benchmark_native.py` compares native builds |
+| `scripts/` | `build_wasm.py` builds both Wasm engines, `build_exe.py` packages and verifies `dist/SumitoQ.exe`, `export_agents.py` serializes the Python registry, and `benchmark_native.py` compares native builds |
 | `vercel.json` | Serves `abalone/static` with isolation headers and the Wasm MIME type |
 
 ## Build & Artifact Packaging
 
 - WebAssembly bundles use `python scripts/build_wasm.py`. The build writes to `abalone/static/wasm/` and refreshes `abalone/static/agents.json`.
-- The Windows executable uses `python -m PyInstaller --noconfirm --clean SumitoQ.spec` after building the native extension. Git ignores the output at `dist/SumitoQ.exe`.
+- The Windows executable uses `python scripts/build_exe.py` (which builds `abalone._native`, refreshes `agents.json`, runs `PyInstaller --noconfirm --clean SumitoQ.spec`, and verifies the packaged archive). Git ignores the output at `dist/SumitoQ.exe`.
 
 ## Implemented API Surface
 

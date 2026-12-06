@@ -82,16 +82,15 @@ python scripts/export_agents.py
 
 ### Windows Executable (`SumitoQ.exe`)
 
-Build `abalone._native` first, then package with PyInstaller using the **same** Python interpreter:
+Build and verify the standalone executable in one command (rebuilds `abalone._native`, refreshes `agents.json`, runs PyInstaller with [SumitoQ.spec](SumitoQ.spec), and smoke-tests the output):
 
 ```powershell
-python setup.py build_ext --inplace
-python -m PyInstaller --noconfirm --clean SumitoQ.spec
+python scripts/build_exe.py
 ```
 
 This produces `dist/SumitoQ.exe` (ignored by Git), bundling `abalone._native` and the complete `abalone/static` directory (including both `.wasm` engines and `agents.json`). End users do not need Python or C build tools installed.
 
-- For folder-based debugging, pass `--onedir` to PyInstaller.
+- Pass `--skip-native`, `--skip-agents`, or `--skip-verify` if you want to skip individual stages.
 - If the packaged app exits with `Native engine not built for this branch.`, ensure `setup.py build_ext --inplace` and `PyInstaller` ran under the same Python version and check `build/SumitoQ/warn-SumitoQ.txt` to confirm `abalone._native` is not missing.
 
 ## AI Presets & CLI Modes
@@ -209,6 +208,7 @@ docs/
   benchmarking-and-tuning.md  # Match, duel, gauntlet, adaptive tuning, and native benchmark guide
   state-space-and-api.md      # Position-list formats, Python Board API, and HTTP /api/* reference
 scripts/
+  build_exe.py          # Build and verify standalone SumitoQ.exe via SumitoQ.spec
   build_wasm.py         # Compile MT/ST Wasm bundles and refresh agents.json
   export_agents.py      # Export registry metadata and weights to abalone/static/agents.json
   benchmark_native.py   # Replay & paired timing comparison across native builds

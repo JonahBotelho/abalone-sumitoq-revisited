@@ -34,8 +34,8 @@ Use Node.js and both compiled Wasm bundles for browser engine parity. Follow the
 
 ## Packaging
 
-Build the native extension before packaging the Windows executable.
+Build and verify the standalone Windows executable (`dist/SumitoQ.exe`):
 
 ```bash
-python -m PyInstaller --noconfirm --clean SumitoQ.spec
+python scripts/build_exe.py
 ```
