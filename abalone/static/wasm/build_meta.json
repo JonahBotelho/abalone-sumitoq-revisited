@@ -1,0 +1,18 @@
+{
+  "build_modes": [
+    "mt",
+    "st"
+  ],
+  "compiler_version": "emcc (Emscripten gcc/clang-like replacement + linker emulating GNU ld) 7.0.3 (6503d1c639b451875dddf2391902505bc7a1f3ce)",
+  "feature_order": [
+    "marble",
+    "center",
+    "cohesion",
+    "cluster",
+    "edge_pressure",
+    "formation",
+    "push",
+    "mobility",
+    "stability"
+  ]
+}

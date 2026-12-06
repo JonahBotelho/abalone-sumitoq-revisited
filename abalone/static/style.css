@@ -63,6 +63,76 @@ body {
   margin-top: 2px;
 }
 
+#engine-status {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: #1b2938;
+  border: 1px solid #283d52;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.4px;
+  color: #a6bfd2;
+  user-select: none;
+  transition: border-color .2s ease, color .2s ease, background .2s ease;
+}
+
+.engine-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #5a7890;
+  flex-shrink: 0;
+}
+
+.engine-pill.ready-mt {
+  border-color: rgba(110, 200, 134, 0.45);
+  color: #b7e4c7;
+}
+
+.engine-pill.ready-mt .engine-dot {
+  background: #6ec886;
+  box-shadow: 0 0 8px rgba(110, 200, 134, 0.65);
+}
+
+.engine-pill.ready-st {
+  border-color: rgba(240, 180, 76, 0.45);
+  color: #f4d28c;
+}
+
+.engine-pill.ready-st .engine-dot {
+  background: #f0b44c;
+}
+
+.engine-pill.thinking {
+  border-color: rgba(79, 195, 247, 0.65);
+  color: #81d4fa;
+  background: #172d40;
+}
+
+.engine-pill.thinking .engine-dot,
+.engine-pill.loading .engine-dot {
+  background: #4fc3f7;
+  animation: engine-pulse 1.1s ease-in-out infinite;
+}
+
+.engine-pill.error {
+  border-color: rgba(232, 119, 119, 0.6);
+  color: #f3a6a6;
+}
+
+.engine-pill.error .engine-dot {
+  background: #e87777;
+}
+
+@keyframes engine-pulse {
+  0%, 100% { opacity: 0.35; transform: scale(0.9); }
+  50% { opacity: 1; transform: scale(1.15); }
+}
+
 /* ── Main grid ───────────────────────────────────────────── */
 #app {
   display: grid;

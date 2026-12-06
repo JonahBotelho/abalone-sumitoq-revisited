@@ -1,8 +1,11 @@
+import { BrowserGameSession } from './session.js';
+
 const BLACK = 1, WHITE = 2, EMPTY = 0;
 const ROWS = 'abcdefghi';
 const DIRECTIONS = [[0, 1], [0, -1], [1, 0], [-1, 0], [1, 1], [-1, -1]];
 const CONTROLLER_HUMAN = 'human';
 const CONTROLLER_AI = 'ai';
+const session = new BrowserGameSession();
 
 /* Build set of valid positions */
 const VALID = [];
@@ -49,6 +52,7 @@ let selected = [];
 let stateFetchedAt = 0;
 let fetchInFlight = false;
 let agentMoveInFlight = false;
+let nextAgentTurnTimer = null;
 let gameStarted = false;
 let hasPlayedGame = false;
 let wasPausedBeforeModal = false;
@@ -56,55 +60,129 @@ let gameOverDismissed = false;
 let lastHistoryKey = '';
 let configModalDirty = false;
 let configDepthAuto = { [BLACK]: true, [WHITE]: true };
+let engineError = null;
+let engineReady = false;
 
 function markConfigModalDirty() {
     configModalDirty = true;
 }
 
-/* ── API ───────────────────────────────────────────────── */
+function updateEngineStatus() {
+    const pill = document.getElementById('engine-status');
+    const text = document.getElementById('engine-status-text');
+    if (!pill || !text) return;
+
+    pill.className = 'engine-pill';
+    if (engineError) {
+        pill.classList.add('error');
+        pill.title = engineError;
+        text.textContent = 'Engine Error';
+        return;
+    }
+    if (!engineReady || !state?.engine?.ready) {
+        pill.classList.add('loading');
+        pill.title = 'Initializing WebAssembly search engine';
+        text.textContent = 'Loading Wasm…';
+        return;
+    }
+    if (agentMoveInFlight) {
+        const modeTag = state.engine.threaded ? 'MT' : 'ST';
+        pill.classList.add('thinking');
+        pill.title = `WebAssembly engine (${modeTag}) is searching`;
+        text.textContent = `AI Thinking… (${modeTag})`;
+        return;
+    }
+    if (state.engine.threaded) {
+        pill.classList.add('ready-mt');
+        pill.title = 'Multi-threaded WebAssembly search engine active (SharedArrayBuffer)';
+        text.textContent = 'Wasm · Multi-thread';
+    } else {
+        pill.classList.add('ready-st');
+        pill.title = state.engine.fallbackReason
+            ? `Single-threaded WebAssembly fallback (${state.engine.fallbackReason})`
+            : 'Single-threaded WebAssembly search engine active';
+        text.textContent = 'Wasm · Single-thread';
+    }
+}
+
+/* ── Session / Engine Bridge ───────────────────────────── */
+async function ensureSessionReady() {
+    if (engineReady) return;
+    await session.init();
+    engineReady = true;
+    engineError = null;
+}
+
 async function fetchState(force = false) {
     if (fetchInFlight && !force) return;
     fetchInFlight = true;
     try {
-        state = await (await fetch('/api/state')).json();
+        await ensureSessionReady();
+        state = await session.getState();
         stateFetchedAt = Date.now();
         render();
         if (isConfigModalOpen()) hydrateConfigModalFromState();
         maybeAutoAgentTurn();
+    } catch (err) {
+        engineError = err?.message || String(err);
+        updateEngineStatus();
     } finally {
         fetchInFlight = false;
     }
 }
 async function doMove(m) {
-    const d = await (await fetch('/api/move', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(m),
-    })).json();
+    await ensureSessionReady();
+    const d = await session.applyHumanMove(m);
     if (d.error) { await fetchState(true); return; }
     selected = [];
     await fetchState(true);
 }
-async function doUndo() { await fetch('/api/undo', { method: 'POST' }); selected = []; await fetchState(true); }
+async function doUndo() {
+    await ensureSessionReady();
+    await session.undo();
+    selected = [];
+    await fetchState(true);
+}
 async function doReset() {
+    await ensureSessionReady();
     document.getElementById('game-over').classList.remove('show');
     closeGameConfigModal();
-    await fetch('/api/reset', { method: 'POST' }); selected = []; await fetchState(true);
+    await session.reset();
+    selected = [];
+    await fetchState(true);
 }
 async function doPause() {
-    await fetch('/api/pause', { method: 'POST' });
+    await ensureSessionReady();
+    await session.togglePause();
     await fetchState(true);
 }
 
+function scheduleAutoAgentTurn() {
+    if (nextAgentTurnTimer !== null) return;
+    nextAgentTurnTimer = setTimeout(() => {
+        nextAgentTurnTimer = null;
+        maybeAutoAgentTurn();
+    }, 0);
+}
+
 function maybeAutoAgentTurn() {
-    if (!gameStarted) return;
+    if (!engineReady || !gameStarted) return;
     if (!state) return;
     if (state.game_over || state.paused) return;
     if (state.current_controller !== CONTROLLER_AI) return;
     if (agentMoveInFlight) return;
     agentMoveInFlight = true;
-    fetch('/api/agent-move', { method: 'POST' })
-        .then(() => { selected = []; return fetchState(true); })
-        .finally(() => { agentMoveInFlight = false; });
+    updateEngineStatus();
+    session.applyAgentMove()
+        .then(() => {
+            selected = [];
+            return fetchState(true);
+        })
+        .finally(() => {
+            agentMoveInFlight = false;
+            updateEngineStatus();
+            scheduleAutoAgentTurn();
+        });
 }
 
 /* ── Game Config Modal ─────────────────────────────────── */
@@ -254,7 +332,8 @@ async function openGameConfigModal() {
     // Auto-pause the running game
     if (gameStarted && state && !state.paused && !state.game_over) {
         wasPausedBeforeModal = false;
-        await fetch('/api/pause', { method: 'POST' });
+        await ensureSessionReady();
+        await session.togglePause();
         await fetchState(true);
     } else {
         wasPausedBeforeModal = state?.paused || false;
@@ -267,12 +346,15 @@ async function openGameConfigModal() {
 async function closeGameConfigModal() {
     document.getElementById('game-config-modal').classList.remove('show');
     configModalDirty = false;
+    gameStarted = hasPlayedGame;
     // Resume if we auto-paused (and user didn't manually pause before)
     if (hasPlayedGame && !wasPausedBeforeModal && state?.paused && !state?.game_over) {
-        await fetch('/api/pause', { method: 'POST' });
+        await ensureSessionReady();
+        await session.togglePause();
         await fetchState(true);
+    } else {
+        scheduleAutoAgentTurn();
     }
-    gameStarted = hasPlayedGame;
 }
 
 function isHowToModalOpen() {
@@ -313,12 +395,14 @@ async function startGame() {
         player2_time_per_turn_s,
     };
 
-    await fetch('/api/config', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-    });
-    await fetch('/api/reset', { method: 'POST' });
+    await ensureSessionReady();
+    const cfgRes = await session.configure(payload);
+    if (cfgRes?.error) {
+        engineError = cfgRes.error;
+        updateEngineStatus();
+        return;
+    }
+    await session.reset();
     selected = [];
     document.getElementById('game-over').classList.remove('show');
     gameStarted = true;
@@ -335,7 +419,8 @@ async function startGame() {
 /* ── Resign ────────────────────────────────────────────── */
 async function doResign() {
     if (!state || state.game_over) return;
-    await fetch('/api/resign', { method: 'POST' });
+    await ensureSessionReady();
+    await session.resign();
     await fetchState(true);
 }
 
@@ -485,6 +570,7 @@ function getValidDestinations() {
 /* ── Render ────────────────────────────────────────────── */
 function render() {
     if (!state) return;
+    updateEngineStatus();
     renderGameTimer();
     renderMoveTimers();
     renderScore();
@@ -914,12 +1000,7 @@ function movedDirectionMarker(x, y, direction) {
 
 /* ── History ───────────────────────────────────────────── */
 function formatDuration(ms) {
-    if (ms == null || ms <= 0) return '0.0s';
-    const totalSec = ms / 1000;
-    if (totalSec < 60) return totalSec.toFixed(1) + 's';
-    const mins = Math.floor(totalSec / 60);
-    const secs = Math.floor(totalSec % 60);
-    return `${mins}:${String(secs).padStart(2, '0')}`;
+    return formatPreciseDuration(ms);
 }
 
 function renderHistory() {
@@ -986,6 +1067,21 @@ function showGameOver() {
     document.getElementById('game-over').classList.add('show');
 }
 
+Object.assign(window, {
+    toggleSelect,
+    openGameConfigModal,
+    closeGameConfigModal,
+    openHowToPlayModal,
+    closeHowToPlayModal,
+    startGame,
+    doPause,
+    doResign,
+    doUndo,
+    doReset,
+    closeGameOver,
+});
+
+updateEngineStatus();
 fetchState();
 openGameConfigModal();
 for (const el of document.querySelectorAll(
@@ -1014,6 +1110,14 @@ document.getElementById('how-to-play-modal').addEventListener('click', (e) => {
 document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && isHowToModalOpen()) closeHowToPlayModal();
 });
-setInterval(() => { if (state) { renderGameTimer(); renderMoveTimers(); } }, 250);
-setInterval(() => { fetchState(); }, 1000);
-setInterval(() => { maybeAutoAgentTurn(); }, 300);
+setInterval(() => {
+    if (!state) return;
+    renderGameTimer();
+    renderMoveTimers();
+    if (gameStarted && !state.game_over && !state.paused) {
+        const moveMs = getMoveTimeLeftMs();
+        if (getTotalClockMs() <= 0 || (moveMs != null && moveMs <= 0)) {
+            fetchState();
+        }
+    }
+}, 250);

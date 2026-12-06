@@ -10,6 +10,21 @@
 #include <intrin.h>
 #endif
 
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+#ifndef ABALONE_SINGLE_THREADED
+#define ABALONE_SINGLE_THREADED 1
+#endif
+#endif
+
+#ifndef ABALONE_TT_MAX_ENTRIES
+#ifdef __EMSCRIPTEN__
+#define ABALONE_TT_MAX_ENTRIES (1U << 19) /* 524,288 entries (~16 MB) */
+#else
+#define ABALONE_TT_MAX_ENTRIES (1U << 21) /* 2,097,152 entries (~64 MB) */
+#endif
+#endif
+#define TT_CAPPED_PROBE_WINDOW 8U
+
 #define CELL_COUNT 61
 #define DIR_COUNT 6
 #define FEATURE_COUNT 9
@@ -121,8 +136,9 @@ typedef struct {
     double deadline_at;
     TTTable tt;
     EvalCache *eval_cache;
+    NativeMove *move_scratch;
     unsigned int deadline_polls;
-    int parallel;
+    int fast_pruning;
     int16_t history[3][MOVE_CATALOG_CAPACITY];
     const TTTable *tt_seed;
     const volatile int32_t *stop_signal;
@@ -172,6 +188,15 @@ void order_moves(
     const int16_t *history
 );
 void apply_move_native(BoardState *board, const NativeMove *move, int player);
+/* Optional outputs include up to two original opponent cells, nearest first. */
+void apply_move_with_info_native(
+    BoardState *board, const NativeMove *move, int player,
+    uint8_t *pushed_cells, int *pushed_count, int *pushoff
+);
+int find_immediate_terminal_win_native(
+    const BoardState *board, int player, int tie_break_lexicographic,
+    int root_candidate_limit, SearchResultNative *out_result
+);
 int search_weighted_native(
     const BoardState *board,
     int player,
@@ -203,6 +228,8 @@ int search_weighted_native_serial_for_testing(
     SearchResultNative *out_result
 );
 int debug_resolve_root_worker_count(int legal_count, unsigned int cpu_count);
+/* Zero restores environment and hardware-based worker selection. */
+void set_native_root_threads_override(int count);
 
 /* Returns the bit mask for a single board index. */
 static inline uint64_t

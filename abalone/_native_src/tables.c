@@ -4,7 +4,9 @@
 #ifdef _WIN32
 #include <windows.h>
 #else
+#ifndef ABALONE_SINGLE_THREADED
 #include <pthread.h>
+#endif
 #include <time.h>
 #endif
 
@@ -33,14 +35,19 @@ MoveEffect g_move_catalog[MOVE_CATALOG_CAPACITY];
 uint16_t g_inline_ids[CELL_COUNT][DIR_COUNT][3];
 uint16_t g_broadside_ids[CELL_COUNT][3][2][DIR_COUNT];
 
-#ifdef _WIN32
+#if defined(ABALONE_SINGLE_THREADED)
+static int g_tables_initialized = 0;
+#elif defined(_WIN32)
 static INIT_ONCE g_tables_once = INIT_ONCE_STATIC_INIT;
+#else
+static pthread_once_t g_tables_once = PTHREAD_ONCE_INIT;
+#endif
+
+#ifdef _WIN32
 static LARGE_INTEGER g_timer_frequency;
 #if defined(_MSC_VER) && defined(_M_X64)
 static int g_has_popcnt;
 #endif
-#else
-static pthread_once_t g_tables_once = PTHREAD_ONCE_INIT;
 #endif
 
 /* Advances the SplitMix64 generator used for deterministic Zobrist seeds. */
@@ -230,6 +237,8 @@ popcount_bits(uint64_t bits)
     if (g_has_popcnt) {
         return (int) __popcnt64(bits);
     }
+#elif defined(__GNUC__) || defined(__clang__)
+    return __builtin_popcountll(bits);
 #endif
     bits -= (bits >> 1) & 0x5555555555555555ULL;
     bits = (bits & 0x3333333333333333ULL) + ((bits >> 2) & 0x3333333333333333ULL);
@@ -237,7 +246,7 @@ popcount_bits(uint64_t bits)
     return (int) ((bits * 0x0101010101010101ULL) >> 56);
 }
 
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(ABALONE_SINGLE_THREADED)
 static BOOL CALLBACK
 init_tables_once(PINIT_ONCE init_once, PVOID parameter, PVOID *context)
 {
@@ -252,7 +261,12 @@ init_tables_once(PINIT_ONCE init_once, PVOID parameter, PVOID *context)
 void
 init_tables(void)
 {
-#ifdef _WIN32
+#if defined(ABALONE_SINGLE_THREADED)
+    if (!g_tables_initialized) {
+        init_tables_impl();
+        g_tables_initialized = 1;
+    }
+#elif defined(_WIN32)
     InitOnceExecuteOnce(&g_tables_once, init_tables_once, NULL, NULL);
 #else
     pthread_once(&g_tables_once, init_tables_impl);

@@ -1,58 +1,67 @@
 # Abalone Project AGENTS Guide
 
 ## Mission
-Build and maintain a complete Abalone project with four outcomes:
 
-1. A working game implementation.
-2. An HTML GUI to visualize and play it.
-3. A local in-repo agent that can play using minimax.
-4. A testing and evaluation framework that compares heuristic strategies.
+Maintain playable Abalone in the terminal and browser, with a shared local minimax engine and reproducible tools for comparing and tuning heuristic strategies.
 
 ## Non-Goals
+
 - No external AI services or model APIs.
 - No OpenAI/LLM-based move generation.
-- No duplicated rule engines outside core board logic.
+- No separate native and Wasm game engines.
 
 ## Current Status
-- Complete: `1) working game`, `2) HTML GUI`, `3) basic minimax agent integrated`.
-- Complete integrations:
-  - Modular runtime split into `abalone/game/` and `abalone/players/`.
-  - Play modes available in CLI and Web: `Human vs Human`, `Human vs AI`, `AI vs AI`.
-  - Web mode-selection modal and AI move API wiring.
-  - State-space CLI supports both initial summaries and root+one-child depth-1 expansion.
-  - Initial regression tests for minimax legality/determinism and mode turn-gating.
-- Remaining: `4) full heuristic strategy benchmarking framework` and broader test coverage.
+
+- CLI and browser play support Human vs Human, Human vs AI, and AI vs AI.
+- The browser runs the game locally with a Wasm engine in a Web Worker. Static deployment is configured for Vercel, and the Python server also serves the UI and retains the JSON API.
+- The Python tools support state-space inspection, seeded matches, duels, gauntlets, and adaptive tuning with checkpoints.
+- Regression tests cover rules, search, runtime behavior, and parity across the native, threaded Wasm, and single-threaded Wasm builds.
+
+## Engine & Heuristic Sync Policy (Native C + WebAssembly)
+
+**Single C source of truth.** Keep engine rules, move generation, evaluation, and search in `abalone/_native_src/` (`common.h`, `tables.c`, `movegen.c`, `eval.c`, `search.c`). Never duplicate or fork that logic between native C and WebAssembly. Wire new engine capabilities into `module.c` and `wasm_api.c` as appropriate for their callers.
+
+**Mandatory rebuild and parity checklist.** Complete all three steps whenever `abalone/_native_src/*`, `abalone/ai/heuristics.py`, `abalone/players/registry.py`, or `abalone/players/teams/*` changes.
+
+1. Rebuild the native CPython extension with `python setup.py build_ext --inplace`.
+2. Rebuild both Wasm bundles and re-export `agents.json` with `python scripts/build_wasm.py`.
+3. Run both parity suites with `python -m unittest tests.test_native_parity tests.test_wasm_parity -v`. Use an environment where both Wasm engines execute.
+
+**Hosting and threading.** The multi-threaded `abalone_engine.wasm` requires cross-origin isolation through `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`. Both `vercel.json` and `abalone/game/server.py` set these headers. `engine-worker.js` falls back to `abalone_engine_st.wasm` when `SharedArrayBuffer` is unavailable.
+
+Preserve these constraints when working on the engine and hosting.
+
+- Keep `SearchContext` and large candidate buffers heap-allocated for Wasm stack safety.
+- Keep `popcount_bits` on the hardware population-count path, including the Wasm `i64.popcnt` intrinsic.
+- Keep the transposition table bounded by `ABALONE_TT_MAX_ENTRIES` to fit within the Wasm memory budget.
+- Keep threaded code behind the `ABALONE_SINGLE_THREADED` guard so the fallback builds without pthreads.
+- Reset per-search worker state across searches that share the persistent Emscripten pthread pool, including after a timeout.
 
 ## Source of Truth
-- Game rules and legality are centralized in `abalone/game/board.py`.
-- `abalone/board.py` is a compatibility shim that re-exports from `abalone/game/board.py`.
-- Move generation is centralized in `abalone/state_space.py`.
-- Session/mode runtime state is centralized in `abalone/game/session.py`.
-- AI/search code must consume these interfaces and must not re-implement board legality rules.
+
+- The shared C core implements engine move generation, move application, weighted evaluation, and search. `module.c` and `wasm_api.c` bind that core to their respective runtimes.
+- `abalone/game/board.py` defines the Python board and move model and validates and applies Python game moves. `abalone/state_space.py` exposes the native legal move generator to Python. `abalone/board.py` re-exports the Python board model for compatibility.
+- `abalone/ai/heuristics.py` defines feature order. `abalone/players/registry.py` and `abalone/players/teams/` define the selectable agents and their weights. `abalone/static/agents.json` is generated from the registry.
+- `abalone/game/session.py` owns Python session state. `abalone/static/session.js` owns browser session state and delegates engine operations to `engine-worker.js`.
 
 ## Current Architecture
-- `abalone/game/`
-  - `board.py`: board representation, legality, move application, display.
-  - `config.py`: mode/controller config (`hvh`, `hva`, `ava`) and normalization.
-  - `session.py`: shared game runtime state and turn execution (human + AI).
-  - `cli.py`: terminal game loop.
-  - `main.py`: CLI entry point and args.
-  - `server.py`: HTTP server and JSON API routes.
-- `abalone/players/`
-  - `agent.py`: public API (`choose_move`, `choose_move_with_info`).
-  - `minimax.py`: deterministic minimax + alpha-beta + move ordering.
-  - `heuristics.py`: current baseline heuristic presets.
-  - `validator.py`: shared move payload + legality validation wrapper.
-  - `types.py`: `AgentConfig`.
-- `abalone/state_space.py`
-  - Central legal move generation only (raw move generation removed).
-- `abalone/static/`
-  - `index.html`, `script.js`, `style.css` for Web UI.
-  - Includes mode selection modal and AI turn controls.
-- Compatibility shims
-  - `abalone/board.py`, `abalone/main.py`, `abalone/server.py`.
+
+| Path | Responsibility |
+| --- | --- |
+| `abalone/_native_src/` | Shared C core in `common.h`, `tables.c`, `movegen.c`, `eval.c`, and `search.c` |
+| `abalone/_native_src/module.c` | CPython binding for `abalone._native`, used by the CLI, `state`, `match`, `duel`, adaptive tuning, and Python tests |
+| `abalone/_native_src/wasm_api.c` | WebAssembly binding for `abalone/static/wasm/abalone_engine.wasm` (primary, built with `-pthread`) and `abalone/static/wasm/abalone_engine_st.wasm` (single-threaded fallback) |
+| `abalone/ai/` | Agent entry points, search adapters, heuristic weights and features, and configuration types |
+| `abalone/players/` | Preset registry, team-owned evaluators, and move validation |
+| `abalone/eval/` | Gauntlet execution, match telemetry analysis, checkpointing, and adaptive tuning |
+| `abalone/game/` | Python board, session, and mode config, terminal gameplay, match and duel orchestration, and HTTP server with static assets and JSON routes |
+| `abalone/state_space.py` | Native-backed legal move generation and state-space tooling |
+| `abalone/static/` | UI in `index.html`, `script.js`, and `style.css`, browser session in `session.js`, Web Worker in `engine-worker.js`, exported presets in `agents.json`, and the two engines under `wasm/` |
+| `scripts/` | `build_wasm.py` builds both Wasm engines and calls `export_agents.py` to serialize the Python registry |
+| `vercel.json` | Serves `abalone/static` with isolation headers and the Wasm MIME type |
 
 ## Implemented API Surface
+
 - `GET /api/state`
 - `POST /api/move`
 - `POST /api/agent-move`
@@ -60,42 +69,20 @@ Build and maintain a complete Abalone project with four outcomes:
 - `POST /api/undo`
 - `POST /api/reset`
 - `POST /api/pause`
+- `POST /api/resign`
 
 ## Implemented CLI State-Space Options
+
 - `python run.py state`
   - Print legal state-space summaries for the initial board (both players).
 - `python run.py state --state-depth-one --state-player black|white --state-child-index N`
   - Print root summary plus one selected depth-1 child node.
   - To inspect additional children, rerun with a different `N`.
 
-## High-Level Plan (Remaining Work)
-
-### Phase 3: Heuristic Strategies (Expand)
-- Extend heuristics beyond current baseline:
-  - group cohesion/connectivity,
-  - edge risk / push-off danger,
-  - richer center control features.
-- Add weighted strategy registry so heuristic sets can be swapped by name/config.
-- Add deterministic board fixtures for comparing heuristic behavior.
-
-### Phase 4: Evaluation Framework
-- Add `abalone/eval/` package:
-  - `simulate.py`: AI-vs-AI match runner with fixed seeds/config.
-  - `metrics.py`: win/loss/draw, score differential, nodes/time per move.
-  - `strategies.py`: strategy definitions and parameter registry.
-- Run repeated side-swapped matches and output JSON + human summary.
-
-### Phase 5: Quality Gate
-- Expand tests to cover:
-  - board/rules invariants,
-  - minimax edge cases and deterministic choices,
-  - API behavior for all controller/mode combinations,
-  - reproducible evaluation pipeline basics.
-- Update docs for running experiments and interpreting metrics.
-
 ## Definition of Done
+
 - Human can play against AI via CLI and web UI.
 - AI only generates legal moves.
 - At least two heuristic strategies can be benchmarked head-to-head.
 - Evaluation runs are reproducible with fixed seeds.
-- Test suite covers rules, search correctness, mode control, and evaluation pipeline basics.
+- Test suite covers rules, search correctness, mode control, evaluation, and native/Wasm parity.

@@ -4,7 +4,7 @@ A fully playable [Abalone](https://en.wikipedia.org/wiki/Abalone_(board_game)) b
 
 ## Native Setup
 
-This is the native-only branch. Move generation, heuristic evaluation, and minimax search now run through the compiled `abalone._native` extension, so you must build the extension before running `run.py`.
+Python uses the compiled `abalone._native` extension for move generation, heuristic evaluation, and minimax search. Build it before running `run.py`. The browser uses WebAssembly compiled from the same C core.
 
 Use the same Python interpreter for both install/build steps and runtime. On some Windows machines that may be `python`, `py -3`, or a full interpreter path instead of `python3`.
 
@@ -115,6 +115,50 @@ This branch requires Python 3 plus a local C toolchain on the machine that build
 - macOS: Xcode Command Line Tools
 
 If the native extension is missing, the CLI now fails fast with a short preflight message instead of crashing inside worker processes.
+
+## WebAssembly & Vercel Hosting
+
+The browser runs the game client-side. `session.js` manages game state and sends engine work to `engine-worker.js`. In a cross-origin-isolated page with `SharedArrayBuffer`, the worker loads the primary Wasm engine built with `-pthread`. It automatically loads the single-threaded fallback if isolation is unavailable or the threaded engine fails to initialize.
+
+### Build the browser engines
+
+Install and activate the [Emscripten SDK](https://emscripten.org/docs/getting_started/downloads.html). On macOS or Linux, run these commands from the directory where you want to install the SDK.
+
+```bash
+git clone https://github.com/emscripten-core/emsdk.git
+cd emsdk
+./emsdk install latest
+./emsdk activate latest
+source ./emsdk_env.sh
+```
+
+On Windows, use Command Prompt.
+
+```bat
+git clone https://github.com/emscripten-core/emsdk.git
+cd emsdk
+emsdk.bat install latest
+emsdk.bat activate latest
+emsdk_env.bat
+```
+
+Return to the Abalone repository in the same shell and run `python scripts/build_wasm.py`. This builds both engines under `abalone/static/wasm/` and regenerates `abalone/static/agents.json` from the Python registry. To refresh the preset export by itself, run `python scripts/export_agents.py`.
+
+### Verify native and Wasm parity
+
+Changes to the shared C engine, heuristic weights, or agent registry require rebuilding the native extension and both Wasm bundles, refreshing the preset export, and running both parity suites. With Node.js 22.7 or newer on `PATH`, run the following from the repository root.
+
+```bash
+python setup.py build_ext --inplace
+python scripts/build_wasm.py
+python -m unittest tests/test_native_parity.py tests/test_wasm_parity.py -v
+```
+
+To run the Wasm and hosting tests on their own, use `python -m unittest tests.test_wasm_parity -v`.
+
+### Deploy to Vercel
+
+Import the repository into Vercel with the repository root as the project root and the **Other** framework preset. Include the generated `agents.json` and both Wasm bundles in the source you deploy. `vercel.json` publishes `abalone/static` directly and sets `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp`, and `Cross-Origin-Resource-Policy: same-origin`. It also serves `.wasm` files as `application/wasm`. The deployment runs entirely on static hosting.
 
 ## Create Executable
 
@@ -340,7 +384,7 @@ A game can end in four ways:
 
 ## Board Layouts
 
-Three starting layouts are available, selectable via CLI or `/api/config`:
+Three starting layouts are available in the browser and CLI, and through the local Python server's `/api/config` endpoint.
 
 | Layout | Description |
 |--------|-------------|
@@ -350,7 +394,7 @@ Three starting layouts are available, selectable via CLI or `/api/config`:
 
 ## Timers & Clocks
 
-The game tracks two timing systems, both configurable via `/api/config`:
+The game tracks two timing systems. Both are configurable through the game settings or the local Python server's `/api/config` endpoint.
 
 - **Game clock** (`game_time_ms`, default 30 min) â€” total shared time split equally between players. When the combined time runs out, the game ends.
 - **Per-turn time limit** (`player1_time_per_turn_s`, `player2_time_per_turn_s`, default 30s each) â€” if a player exceeds their turn limit, their turn is automatically skipped.
@@ -654,31 +698,25 @@ board = snapshot  # restore
 ## Architecture
 
 ```text
-Browser (HTML/JS)              Python (abalone/)
-  render board    <- JSON ->   game/board.py    Board, Move, validation, apply
-  click events    -> POST ->   game/server.py   HTTP API, session + mode config
-                               game/duel.py     duel, gauntlet, and tuning CLI orchestration
-                               eval/*           reusable gauntlet runners + adaptive tuning
-                               state_space.py   Python wrapper over native legal move generation
-                               game/cli.py      CLI game loop
-                               game/main.py     CLI entry point
-                               ai/*             native-backed search + heuristic wrappers + types
-                               players/*        preset registry + team-owned AI configs
+Browser UI -> session.js -> engine-worker.js -> Wasm (threaded or single-threaded)
+Python CLI, tools, and JSON API -> abalone._native
+Both engine targets build from the shared C core in abalone/_native_src/.
 ```
 
-Gameplay/session orchestration stays in Python. The browser is still a pure display layer, but the heavy backend work now lives in the compiled native extension.
+The Python HTTP server serves the browser assets and exposes a separate Python game session through its JSON API.
 
 ```text
 abalone/
   __init__.py
   board.py         # compatibility shim -> game/board.py
-  _native_src/     # native extension sources for the required abalone._native module
-    common.h       # shared native constants, structs, and function declarations
+  _native_src/     # shared C core for the Python extension and both Wasm engines
+    common.h       # shared constants, structs, and function declarations
     tables.c       # lookup tables, hashes, and core move/board helpers
     movegen.c      # legal move generation and move ordering
     eval.c         # weighted heuristic evaluation
     search.c       # apply-move, TT, iterative deepening, and alpha-beta search
     module.c       # Python extension binding layer
+    wasm_api.c     # WebAssembly binding layer
   ai/
     agent.py       # shared opening rule + choose_move(...) interface
     minimax.py     # Python adapter over the native search engine
@@ -723,7 +761,14 @@ abalone/
   static/
     index.html     # Web UI - HTML structure and layout
     style.css      # Web UI - all CSS styles
-    script.js      # Web UI - all JS logic (state, rendering, API calls)
+    script.js      # Web UI rendering and event handling
+    session.js     # client-side session and engine worker client
+    engine-worker.js  # engine loading and Wasm calls
+    agents.json    # generated agent registry and feature weights
+    wasm/          # threaded and single-threaded Wasm bundles
+scripts/
+  build_wasm.py    # build the browser engines and refresh agents.json
+  export_agents.py # export preset metadata and weights
 tests/
   test_agent_runtime.py
   test_compat_shims.py
@@ -740,12 +785,13 @@ tests/
   test_session_modes.py
   test_state_space_files.py
   test_terminal_search.py
+  test_wasm_parity.py
+  wasm_parity.mjs
 run.py             # Runner: web / cli / state / match / duel
+vercel.json        # Static deployment and hosting headers
 ```
 
-The extension is still built as one compiled module, `abalone._native`, but its C implementation is split across multiple source files for maintainability without changing the Python API.
-
-## API Endpoints (Web UI)
+## Local Python API Endpoints
 
 | Method | Path | Description |
 |--------|------|-------------|

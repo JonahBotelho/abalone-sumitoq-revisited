@@ -20,6 +20,10 @@
       <span id="game-timer-label">Game Time</span>
       <span id="game-timer">00:00</span>
     </div>
+    <div id="engine-status" class="engine-pill loading" title="Initializing WebAssembly search engine">
+      <span class="engine-dot"></span>
+      <span id="engine-status-text">Loading Wasm…</span>
+    </div>
   </div>
 
   <div id="app">
@@ -235,7 +239,7 @@
     </div>
   </div>
 
-  <script src="script.js"></script>
+  <script type="module" src="script.js"></script>
 </body>
 
 </html>
