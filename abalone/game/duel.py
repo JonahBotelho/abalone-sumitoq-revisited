@@ -13,7 +13,7 @@ from .. import native
 from ..ai.heuristics import FEATURE_ORDER
 from ..eval import gauntlet as eval_gauntlet
 from ..game.board import BLACK, WHITE
-from ..players.registry import get_agent, get_agent_weights, list_agents
+from ..ai.registry import get_agent, get_agent_weights, list_agents
 
 
 def _build_parser() -> argparse.ArgumentParser:

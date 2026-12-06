@@ -9,7 +9,7 @@ from ..file_handler import (
     compare_position_list_files,
     export_position_list_states,
 )
-from ..players.registry import DEFAULT_BLACK_AI_ID, DEFAULT_WHITE_AI_ID, get_agent
+from ..ai.registry import DEFAULT_BLACK_AI_ID, DEFAULT_WHITE_AI_ID, get_agent
 from ..state_space import (
     format_position_list_comparison,
     generate_legal_moves,

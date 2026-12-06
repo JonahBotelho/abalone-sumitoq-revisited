@@ -68,7 +68,7 @@ def generate_corpus():
 def search(board, player, preset, depth, *, remaining=None, budget=None):
     from abalone.ai.heuristics import FEATURE_ORDER
     from abalone.native import search_weighted
-    from abalone.players.registry import get_agent
+    from abalone.ai.registry import get_agent
 
     agent = get_agent(preset)
     weights = [agent.evaluator.weights[name] for name in FEATURE_ORDER]

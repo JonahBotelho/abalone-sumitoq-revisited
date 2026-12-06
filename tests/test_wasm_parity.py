@@ -24,7 +24,7 @@ from abalone.game.board import (
     str_to_pos,
 )
 from abalone.game.server import Handler, ThreadingHTTPServer
-from abalone.players.registry import ALL_AGENTS, get_agent, get_agent_weights
+from abalone.ai.registry import ALL_AGENTS, get_agent, get_agent_weights
 from tests import test_terminal_search
 from tests.test_native_parity import EXPECTED_EVALUATIONS, EXPECTED_MOVES, EXPECTED_SEARCHES
 

@@ -16,7 +16,7 @@ from abalone.game.board import BLACK, WHITE, Board
 from abalone.game.config import GameConfig, MODE_AVA, MODE_HVA
 from abalone.game.match import main as match_main
 from abalone.game.session import GameSession
-from abalone.players.registry import get_agent
+from abalone.ai.registry import get_agent
 from abalone.state_space import generate_legal_moves
 
 if not native.is_available():

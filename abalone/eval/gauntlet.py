@@ -25,7 +25,7 @@ from ..ai.types import AgentConfig
 from ..game.board import BLACK, WHITE, Board
 from ..game.config import GameConfig
 from ..game.session import GameSession
-from ..players.registry import build_runtime_agent, get_agent_weights, list_agents
+from ..ai.registry import build_runtime_agent, get_agent_weights, list_agents
 from ..state_space import generate_legal_moves
 
 CHECKPOINT_VERSION = 2

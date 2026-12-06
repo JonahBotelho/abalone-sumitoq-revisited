@@ -10,7 +10,7 @@ DEFAULT_OUTPUT = REPO_ROOT / "abalone" / "static" / "agents.json"
 sys.path.insert(0, str(REPO_ROOT))
 
 from abalone.ai.heuristics import FEATURE_ORDER
-from abalone.players.registry import (
+from abalone.ai.registry import (
     ALL_AGENTS,
     DEFAULT_BLACK_AI_ID,
     DEFAULT_WHITE_AI_ID,

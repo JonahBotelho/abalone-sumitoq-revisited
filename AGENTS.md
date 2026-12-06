@@ -21,7 +21,7 @@ Maintain playable Abalone in the terminal and browser, with a shared local minim
 
 **Single C source of truth.** Keep engine rules, move generation, evaluation, and search in `abalone/_native_src/` (`common.h`, `tables.c`, `movegen.c`, `eval.c`, `search.c`). Never duplicate or fork that logic between native C and WebAssembly. Wire new engine capabilities into `module.c` and `wasm_api.c` as appropriate for their callers.
 
-**Mandatory rebuild and parity checklist.** Complete all three steps whenever `abalone/_native_src/*`, `abalone/ai/heuristics.py`, `abalone/players/registry.py`, or `abalone/players/teams/*` changes.
+**Mandatory rebuild and parity checklist.** Complete all three steps whenever `abalone/_native_src/*`, `abalone/ai/heuristics.py`, `abalone/ai/presets.py`, or `abalone/ai/registry.py` changes.
 
 1. Rebuild the native CPython extension with `python setup.py build_ext --inplace`.
 2. Rebuild both Wasm bundles and re-export `agents.json` with `python scripts/build_wasm.py`.
@@ -40,8 +40,8 @@ Preserve these constraints when working on the engine and hosting.
 ## Source of Truth
 
 - The shared C core implements engine move generation, move application, weighted evaluation, and search. `module.c` and `wasm_api.c` bind that core to their respective runtimes.
-- `abalone/game/board.py` defines the Python board and move model and validates and applies Python game moves. `abalone/state_space.py` exposes the native legal move generator to Python. `abalone/board.py` re-exports the Python board model for compatibility.
-- `abalone/ai/heuristics.py` defines feature order. `abalone/players/registry.py` and `abalone/players/teams/` define the selectable agents and their weights. `abalone/static/agents.json` is generated from the registry.
+- `abalone/game/board.py` defines the Python board and move model and validates and applies Python game moves. `abalone/state_space.py` exposes the native legal move generator to Python. `abalone/game/validator.py` validates move input from the CLI and API.
+- `abalone/ai/heuristics.py` defines feature order. `abalone/ai/presets.py` defines the team and tournament presets and their weights. `abalone/ai/registry.py` registers the selectable agents. `abalone/static/agents.json` is generated from the registry.
 - `abalone/game/session.py` owns Python session state. `abalone/static/session.js` owns browser session state and delegates engine operations to `engine-worker.js`.
 
 ## Current Architecture
@@ -51,10 +51,9 @@ Preserve these constraints when working on the engine and hosting.
 | `abalone/_native_src/` | Shared C core in `common.h`, `tables.c`, `movegen.c`, `eval.c`, and `search.c` |
 | `abalone/_native_src/module.c` | CPython binding for `abalone._native`, used by the CLI, `state`, `match`, `duel`, adaptive tuning, and Python tests |
 | `abalone/_native_src/wasm_api.c` | WebAssembly binding for `abalone/static/wasm/abalone_engine.wasm` (primary, built with `-pthread`) and `abalone/static/wasm/abalone_engine_st.wasm` (single-threaded fallback) |
-| `abalone/ai/` | Agent entry points, search adapters, heuristic weights and features, and configuration types |
-| `abalone/players/` | Preset registry, team-owned evaluators, and move validation |
+| `abalone/ai/` | Agent entry points, search adapters, heuristic weights and features, preset definitions and registry, and configuration types |
 | `abalone/eval/` | Gauntlet execution, match telemetry analysis, checkpointing, and adaptive tuning |
-| `abalone/game/` | Python board, session, and mode config, terminal gameplay, match and duel orchestration, and HTTP server with static assets and JSON routes |
+| `abalone/game/` | Python board, move input validation, session and mode config, terminal gameplay, match and duel orchestration, and HTTP server with static assets and JSON routes |
 | `abalone/state_space.py` | Native-backed legal move generation and state-space tooling |
 | `abalone/static/` | UI in `index.html`, `script.js`, and `style.css`, browser session in `session.js`, Web Worker in `engine-worker.js`, exported presets in `agents.json`, and the two engines under `wasm/` |
 | `scripts/` | `build_wasm.py` builds both Wasm engines, `export_agents.py` serializes the Python registry, and `benchmark_native.py` compares native builds |

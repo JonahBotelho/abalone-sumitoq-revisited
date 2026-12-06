@@ -11,7 +11,7 @@ from typing import Dict, List, Optional
 
 from ..eval.gauntlet import PARTIAL_SEARCH_SOURCES, resolve_worker_count, run_game_session
 from .board import BLACK, WHITE
-from ..players.registry import get_agent
+from ..ai.registry import get_agent
 
 
 @dataclass

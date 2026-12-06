@@ -6,12 +6,12 @@ from typing import Dict, List, Optional, Set
 
 from ..ai.agent import choose_move_with_info
 from ..ai.heuristics import evaluate_breakdown
+from ..ai.registry import list_agent_metadata, resolve_agent_for_runtime
 from ..ai.types import AgentConfig
-from ..players.registry import list_agent_metadata, resolve_agent_for_runtime
-from ..players.validator import validate_move, validate_payload_move
 from ..state_space import generate_legal_moves
 from .board import BLACK, WHITE, Board, EMPTY, Move, is_valid, neighbor, pos_to_str, str_to_pos
 from .config import CONTROLLER_AI, CONTROLLER_HUMAN, GameConfig, merge_config
+from .validator import validate_move, validate_payload_move
 
 
 class GameSession:

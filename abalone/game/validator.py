@@ -3,7 +3,7 @@
 from collections.abc import Mapping
 from typing import Optional, Tuple
 
-from ..game.board import Board, Move, str_to_pos
+from .board import Board, Move, str_to_pos
 
 
 def build_move_from_payload(payload: Optional[Mapping]) -> Tuple[Optional[Move], Optional[str]]:

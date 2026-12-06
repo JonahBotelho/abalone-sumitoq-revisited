@@ -5,7 +5,7 @@ from unittest import mock
 
 from abalone import native
 from abalone.game import duel
-from abalone.players.registry import get_agent
+from abalone.ai.registry import get_agent
 
 if not native.is_available():
     raise unittest.SkipTest("native extension not built")

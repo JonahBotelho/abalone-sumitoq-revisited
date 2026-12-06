@@ -3,7 +3,7 @@ import unittest
 
 from abalone.ai.defaults import DEFAULT_AGENT
 from abalone.ai.heuristics import FEATURE_ORDER
-from abalone.players.registry import get_agent, list_agents
+from abalone.ai.registry import get_agent, list_agents
 
 
 class AgentRegistryTests(unittest.TestCase):

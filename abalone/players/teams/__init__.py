@@ -1,1 +1,0 @@
-"""Team-specific agent packages."""

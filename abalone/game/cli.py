@@ -2,7 +2,7 @@
 
 from typing import Optional
 
-from ..players.registry import DEFAULT_BLACK_AI_ID, DEFAULT_WHITE_AI_ID
+from ..ai.registry import DEFAULT_BLACK_AI_ID, DEFAULT_WHITE_AI_ID
 from ..state_space import generate_legal_moves, print_state_space_summary
 from .board import (
     BLACK,
