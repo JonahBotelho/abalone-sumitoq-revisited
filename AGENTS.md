@@ -67,6 +67,7 @@ Preserve these constraints when working on the engine and hosting.
 
 - WebAssembly bundles use `python scripts/build_wasm.py`. The build writes to `abalone/static/wasm/` and refreshes `abalone/static/agents.json`.
 - The Windows executable uses `python scripts/build_exe.py` (which builds `abalone._native`, refreshes `agents.json`, runs `PyInstaller --noconfirm --clean SumitoQ.spec`, and verifies the packaged archive). Git ignores the output at `dist/SumitoQ.exe`.
+- `.github/workflows/build-artifacts.yml` builds and verifies both Wasm bundles and `SumitoQ.exe` in CI on `main`, manual dispatch, and `v*` release tags.
 
 ## Implemented API Surface
 
