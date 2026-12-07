@@ -3,6 +3,7 @@ name: Build Artifacts
 on:
   push:
     branches:
+      - master
       - main
     tags:
       - "v*"
@@ -49,25 +50,24 @@ jobs:
           python -m unittest discover -s tests -v
           python -m unittest tests.test_native_parity tests.test_wasm_parity -v
 
-      - name: Package Wasm release bundle
+      - name: Stage multithreaded and single-threaded Wasm artifacts
         run: |
-          mkdir -p release-wasm
-          cp abalone/static/wasm/* release-wasm/
-          cp abalone/static/agents.json release-wasm/
-          (cd release-wasm && zip -9 -r ../SumitoQ-wasm.zip .)
+          mkdir -p release-wasm-mt release-wasm-st
+          cp abalone/static/wasm/abalone_engine.js abalone/static/wasm/abalone_engine.wasm abalone/static/wasm/build_meta.json abalone/static/agents.json release-wasm-mt/
+          cp abalone/static/wasm/abalone_engine_st.js abalone/static/wasm/abalone_engine_st.wasm abalone/static/wasm/build_meta.json abalone/static/agents.json release-wasm-st/
 
-      - name: Upload Wasm directory artifact
+      - name: Upload multithreaded Wasm artifact
         uses: actions/upload-artifact@v4
         with:
-          name: abalone-wasm
-          path: abalone/static/wasm/
+          name: sumitoq-wasm-multithreaded
+          path: release-wasm-mt/
           if-no-files-found: error
 
-      - name: Upload Wasm zip artifact
+      - name: Upload single-threaded Wasm artifact
         uses: actions/upload-artifact@v4
         with:
-          name: sumitoq-wasm-zip
-          path: SumitoQ-wasm.zip
+          name: sumitoq-wasm-singlethreaded
+          path: release-wasm-st/
           if-no-files-found: error
 
   build-exe:
@@ -78,11 +78,24 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Download freshly built Wasm bundles
+      - name: Download multithreaded Wasm artifact
         uses: actions/download-artifact@v4
         with:
-          name: abalone-wasm
-          path: abalone/static/wasm
+          name: sumitoq-wasm-multithreaded
+          path: wasm-staging/mt
+
+      - name: Download single-threaded Wasm artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: sumitoq-wasm-singlethreaded
+          path: wasm-staging/st
+
+      - name: Place freshly built Wasm bundles into static directory
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path abalone/static/wasm | Out-Null
+          Copy-Item -Force wasm-staging/mt/abalone_engine.js, wasm-staging/mt/abalone_engine.wasm, wasm-staging/mt/build_meta.json abalone/static/wasm/
+          Copy-Item -Force wasm-staging/st/abalone_engine_st.js, wasm-staging/st/abalone_engine_st.wasm abalone/static/wasm/
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -122,17 +135,17 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Download Wasm files
+      - name: Download multithreaded Wasm artifact
         uses: actions/download-artifact@v4
         with:
-          name: abalone-wasm
-          path: release-assets/wasm
+          name: sumitoq-wasm-multithreaded
+          path: release-staging/wasm-mt
 
-      - name: Download Wasm zip bundle
+      - name: Download single-threaded Wasm artifact
         uses: actions/download-artifact@v4
         with:
-          name: sumitoq-wasm-zip
-          path: release-assets
+          name: sumitoq-wasm-singlethreaded
+          path: release-staging/wasm-st
 
       - name: Download Windows executable
         uses: actions/download-artifact@v4
@@ -140,13 +153,21 @@ jobs:
           name: sumitoq-windows-exe
           path: release-assets
 
-      - name: Collect release files and SHA256 checksums
+      - name: Package release bundles and SHA256 checksums
         run: |
-          cp release-assets/wasm/abalone_engine.wasm release-assets/
-          cp release-assets/wasm/abalone_engine_st.wasm release-assets/
+          mkdir -p release-assets
+          (cd release-staging/wasm-mt && zip -9 -r ../../release-assets/SumitoQ-wasm-multithreaded.zip .)
+          (cd release-staging/wasm-st && zip -9 -r ../../release-assets/SumitoQ-wasm-singlethreaded.zip .)
+          cp release-staging/wasm-mt/abalone_engine.wasm release-assets/
+          cp release-staging/wasm-st/abalone_engine_st.wasm release-assets/
           (
             cd release-assets
-            sha256sum SumitoQ.exe SumitoQ-wasm.zip abalone_engine.wasm abalone_engine_st.wasm > SHA256SUMS.txt
+            sha256sum \
+              SumitoQ.exe \
+              SumitoQ-wasm-multithreaded.zip \
+              SumitoQ-wasm-singlethreaded.zip \
+              abalone_engine.wasm \
+              abalone_engine_st.wasm > SHA256SUMS.txt
           )
           ls -lh release-assets
 
@@ -156,7 +177,8 @@ jobs:
           generate_release_notes: true
           files: |
             release-assets/SumitoQ.exe
-            release-assets/SumitoQ-wasm.zip
+            release-assets/SumitoQ-wasm-multithreaded.zip
+            release-assets/SumitoQ-wasm-singlethreaded.zip
             release-assets/abalone_engine.wasm
             release-assets/abalone_engine_st.wasm
             release-assets/SHA256SUMS.txt

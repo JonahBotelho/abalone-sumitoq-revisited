@@ -95,10 +95,10 @@ This produces `dist/SumitoQ.exe` (ignored by Git), bundling `abalone._native` an
 
 ### GitHub Actions Artifacts & Releases
 
-[.github/workflows/build-artifacts.yml](.github/workflows/build-artifacts.yml) builds and tests both `.wasm` bundles (`ubuntu-latest`) and `SumitoQ.exe` (`windows-latest`) on every push to `main`, on `v*` tags, or manually via **Actions → Build Artifacts → Run workflow**:
+[.github/workflows/build-artifacts.yml](.github/workflows/build-artifacts.yml) builds and tests both `.wasm` bundles (`ubuntu-latest`) and `SumitoQ.exe` (`windows-latest`) on every push to `master`/`main`, on `v*` tags, or manually via **Actions → Build Artifacts → Run workflow**:
 
-- **Workflow artifacts (every run):** `abalone-wasm`, `sumitoq-wasm-zip`, and `sumitoq-windows-exe`.
-- **GitHub Releases (on `v*` tags, e.g. `git tag v1.0.0 && git push origin v1.0.0`):** Automatically attaches `SumitoQ.exe`, `SumitoQ-wasm.zip`, `abalone_engine.wasm`, `abalone_engine_st.wasm`, and `SHA256SUMS.txt`.
+- **Workflow artifacts (every run):** `sumitoq-wasm-multithreaded`, `sumitoq-wasm-singlethreaded`, and `sumitoq-windows-exe`.
+- **GitHub Releases (on `v*` tags, e.g. `git tag v1.0.0 && git push origin v1.0.0`):** Automatically attaches `SumitoQ.exe`, `SumitoQ-wasm-multithreaded.zip`, `SumitoQ-wasm-singlethreaded.zip`, `abalone_engine.wasm`, `abalone_engine_st.wasm`, and `SHA256SUMS.txt`.
 
 ## AI Presets & CLI Modes
 
