@@ -227,6 +227,82 @@
         15.263,
         39.914
       ]
+    },
+    {
+      "default_depth": 1,
+      "id": "easy",
+      "label": "Easy",
+      "max_quiescence_depth": 9,
+      "owner": "Tournament",
+      "tie_break": "lexicographic",
+      "weights": [
+        42225.031,
+        699.233,
+        132.311,
+        38.211,
+        95.931,
+        155.23,
+        87.055,
+        15.263,
+        39.914
+      ]
+    },
+    {
+      "default_depth": 3,
+      "id": "medium",
+      "label": "Medium",
+      "max_quiescence_depth": 9,
+      "owner": "Tournament",
+      "tie_break": "lexicographic",
+      "weights": [
+        42225.031,
+        699.233,
+        132.311,
+        38.211,
+        95.931,
+        155.23,
+        87.055,
+        15.263,
+        39.914
+      ]
+    },
+    {
+      "default_depth": 5,
+      "id": "hard",
+      "label": "Hard",
+      "max_quiescence_depth": 9,
+      "owner": "Tournament",
+      "tie_break": "lexicographic",
+      "weights": [
+        42225.031,
+        699.233,
+        132.311,
+        38.211,
+        95.931,
+        155.23,
+        87.055,
+        15.263,
+        39.914
+      ]
+    },
+    {
+      "default_depth": 7,
+      "id": "master",
+      "label": "Master",
+      "max_quiescence_depth": 9,
+      "owner": "Tournament",
+      "tie_break": "lexicographic",
+      "weights": [
+        42225.031,
+        699.233,
+        132.311,
+        38.211,
+        95.931,
+        155.23,
+        87.055,
+        15.263,
+        39.914
+      ]
     }
   ],
   "default_black_ai_id": "default",

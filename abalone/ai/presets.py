@@ -1,5 +1,6 @@
 """Selectable AI presets and their heuristic weights."""
 
+from dataclasses import replace
 from typing import Dict, List
 
 from .heuristics import build_weighted_evaluator
@@ -25,6 +26,27 @@ def _build_preset(
         tie_break=tie_break,
         max_quiescence_depth=max_quiescence_depth,
     )
+
+
+_TOURNAMENT_GERMAN_3 = _build_preset(
+    id="tournament-german-3",
+    label="Tournament: German Daisy 3",
+    owner="Tournament",
+    default_depth=7,
+    tie_break="lexicographic",
+    max_quiescence_depth=9,
+    weights={
+        "center": 699.233,
+        "cluster": 38.211,
+        "cohesion": 132.311,
+        "edge_pressure": 95.931,
+        "formation": 155.230,
+        "marble": 42225.031,
+        "mobility": 15.263,
+        "push": 87.055,
+        "stability": 39.914,
+    },
+)
 
 
 PRESET_AGENTS: List[AgentDefinition] = [
@@ -218,23 +240,9 @@ PRESET_AGENTS: List[AgentDefinition] = [
             "stability": 39.55633,
         },
     ),
-    _build_preset(
-        id="tournament-german-3",
-        label="Tournament: German Daisy 3",
-        owner="Tournament",
-        default_depth=7,
-        tie_break="lexicographic",
-        max_quiescence_depth=9,
-        weights={
-            "center": 699.233,
-            "cluster": 38.211,
-            "cohesion": 132.311,
-            "edge_pressure": 95.931,
-            "formation": 155.230,
-            "marble": 42225.031,
-            "mobility": 15.263,
-            "push": 87.055,
-            "stability": 39.914,
-        },
-    ),
+    _TOURNAMENT_GERMAN_3,
+    replace(_TOURNAMENT_GERMAN_3, id="easy", label="Easy", default_depth=1),
+    replace(_TOURNAMENT_GERMAN_3, id="medium", label="Medium", default_depth=3),
+    replace(_TOURNAMENT_GERMAN_3, id="hard", label="Hard", default_depth=5),
+    replace(_TOURNAMENT_GERMAN_3, id="master", label="Master", default_depth=7),
 ]
