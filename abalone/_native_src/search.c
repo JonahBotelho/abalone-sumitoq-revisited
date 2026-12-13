@@ -731,6 +731,7 @@ quiescence_native(
     uint8_t flag;
     NativeMove *tactical_moves;
     int tactical_count;
+    MoveOrder order;
     uint8_t push_sides;
     int move_index;
     int opponent;
@@ -871,7 +872,7 @@ quiescence_native(
     }
 
     move_clear(&best_move);
-    order_moves(board, to_move, tactical_moves, tactical_count, &tt_move, &best_move, NULL);
+    move_order_init(&order, board, to_move, tactical_moves, tactical_count, &tt_move, &best_move, NULL);
     opponent = to_move == BLACK ? WHITE : BLACK;
 
     for (move_index = 0; move_index < tactical_count; ++move_index) {
@@ -881,6 +882,7 @@ quiescence_native(
         uint8_t child_flag = EXACT;
         int child_remaining_game_moves = next_remaining_game_moves(remaining_game_moves);
         int status;
+        const NativeMove *move;
 
         if (search_should_stop(ctx)) {
             return 1;
@@ -889,7 +891,8 @@ quiescence_native(
             break;
         }
 
-        apply_move_native(&child, &tactical_moves[move_index], to_move);
+        move = &tactical_moves[move_order_next(&order)];
+        apply_move_native(&child, move, to_move);
         status = quiescence_native(
             &child,
             opponent,
@@ -911,9 +914,9 @@ quiescence_native(
         if (maximizing) {
             if (child_value > best_value ||
                     (child_value == best_value &&
-                        prefer_by_tie_break(ctx->tie_break_lexicographic, &tactical_moves[move_index], &best_move))) {
+                        prefer_by_tie_break(ctx->tie_break_lexicographic, move, &best_move))) {
                 best_value = child_value;
-                best_move = tactical_moves[move_index];
+                best_move = *move;
             }
             if (best_value > alpha) {
                 alpha = best_value;
@@ -924,9 +927,9 @@ quiescence_native(
         } else {
             if (child_value < best_value ||
                     (child_value == best_value &&
-                        prefer_by_tie_break(ctx->tie_break_lexicographic, &tactical_moves[move_index], &best_move))) {
+                        prefer_by_tie_break(ctx->tie_break_lexicographic, move, &best_move))) {
                 best_value = child_value;
-                best_move = tactical_moves[move_index];
+                best_move = *move;
             }
             if (best_value < beta) {
                 beta = best_value;
@@ -984,6 +987,7 @@ minimax_native(
     const NativeMove *killer;
     const NativeMove *preferred;
     NativeMove preferred_move;
+    MoveOrder order;
     uint16_t searched[MAX_MOVES];
     int searched_count = 0;
     int move_index;
@@ -1119,10 +1123,10 @@ minimax_native(
                 }
                 return 0;
             }
-            order_moves(board, to_move, legal_moves, legal_count, &tt_move,
-                        killer != NULL ? killer : &tt_move, ctx->fast_pruning ? ctx->history[to_move] : NULL);
+            move_order_init(&order, board, to_move, legal_moves, legal_count, &tt_move,
+                            killer != NULL ? killer : &tt_move, ctx->fast_pruning ? ctx->history[to_move] : NULL);
         }
-        move = move_index < 0 ? preferred : &legal_moves[move_index];
+        move = move_index < 0 ? preferred : &legal_moves[move_order_next(&order)];
         if (move_index >= 0 && preferred != NULL && move->id == preferred->id) {
             continue;
         }

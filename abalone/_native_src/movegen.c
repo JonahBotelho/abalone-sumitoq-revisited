@@ -166,20 +166,19 @@ compare_order_keys(const void *left, const void *right)
     return (a > b) - (a < b);
 }
 
-/* Sorts using the stable move order and an optional history rank. */
-void
-order_moves(
+/* Builds unique sort keys: priority, history rank, stable move order, then list index. */
+static void
+build_order_keys(
     const BoardState *board,
     int player,
-    NativeMove *moves,
+    const NativeMove *moves,
     int count,
     const NativeMove *tt_move,
     const NativeMove *killer_move,
-    const int16_t *history
+    const int16_t *history,
+    uint64_t *keys
 )
 {
-    uint64_t keys[MAX_MOVES];
-    NativeMove ordered[MAX_MOVES];
     int index;
     for (index = 0; index < count; ++index) {
         const NativeMove *move = &moves[index];
@@ -206,9 +205,74 @@ order_moves(
         key = (key << 3) | move->order_dir_rank;
         keys[index] = (key << 8) | (unsigned int) index;
     }
+}
+
+/* Sorts using the stable move order and an optional history rank. */
+void
+order_moves(
+    const BoardState *board,
+    int player,
+    NativeMove *moves,
+    int count,
+    const NativeMove *tt_move,
+    const NativeMove *killer_move,
+    const int16_t *history
+)
+{
+    uint64_t keys[MAX_MOVES];
+    NativeMove ordered[MAX_MOVES];
+    int index;
+    build_order_keys(board, player, moves, count, tt_move, killer_move, history, keys);
     qsort(keys, (size_t) count, sizeof(keys[0]), compare_order_keys);
     for (index = 0; index < count; ++index) {
         ordered[index] = moves[keys[index] & 255];
     }
     memcpy(moves, ordered, sizeof(*moves) * (size_t) count);
+}
+
+void
+move_order_init(
+    MoveOrder *order,
+    const BoardState *board,
+    int player,
+    const NativeMove *moves,
+    int count,
+    const NativeMove *tt_move,
+    const NativeMove *killer_move,
+    const int16_t *history
+)
+{
+    build_order_keys(board, player, moves, count, tt_move, killer_move, history, order->keys);
+    order->count = count;
+    order->next = 0;
+    order->sorted = 0;
+}
+
+/* Keys are unique, so picking minimums and sorting the tail give the order_moves sequence. */
+int
+move_order_next(MoveOrder *order)
+{
+    if (order->next >= order->count) {
+        return -1;
+    }
+    if (!order->sorted) {
+        if (order->next < MOVE_ORDER_PICKS) {
+            int best = order->next;
+            int index;
+            uint64_t key;
+            for (index = order->next + 1; index < order->count; ++index) {
+                if (order->keys[index] < order->keys[best]) {
+                    best = index;
+                }
+            }
+            key = order->keys[best];
+            order->keys[best] = order->keys[order->next];
+            order->keys[order->next] = key;
+        } else {
+            qsort(order->keys + order->next, (size_t) (order->count - order->next),
+                  sizeof(order->keys[0]), compare_order_keys);
+            order->sorted = 1;
+        }
+    }
+    return (int) (order->keys[order->next++] & 255);
 }

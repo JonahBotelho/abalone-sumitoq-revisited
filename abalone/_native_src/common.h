@@ -187,6 +187,25 @@ void order_moves(
     const NativeMove *killer_move,
     const int16_t *history
 );
+/* Yields moves in order_moves order without sorting lists that cut off early. */
+#define MOVE_ORDER_PICKS 4
+typedef struct {
+    uint64_t keys[MAX_MOVES];
+    int count;
+    int next;
+    int sorted;
+} MoveOrder;
+void move_order_init(
+    MoveOrder *order,
+    const BoardState *board,
+    int player,
+    const NativeMove *moves,
+    int count,
+    const NativeMove *tt_move,
+    const NativeMove *killer_move,
+    const int16_t *history
+);
+int move_order_next(MoveOrder *order);
 void apply_move_native(BoardState *board, const NativeMove *move, int player);
 /* Optional outputs include up to two original opponent cells, nearest first. */
 void apply_move_with_info_native(
