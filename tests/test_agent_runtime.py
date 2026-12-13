@@ -471,7 +471,28 @@ class AgentRuntimeTests(unittest.TestCase):
             os.environ.pop("ABALONE_NATIVE_ROOT_THREADS", None)
             self.assertEqual(native_ext._resolve_root_worker_count(5, 32), 4)
 
+    def test_selective_search_prunes_without_losing_depth(self):
+        native_ext = native.require_available()
+        board = Board()
+        board.setup_layout("belgian_daisy")
+        agent = get_agent("tournament-belgian-1")
+        config = AgentConfig(depth=6, is_opening_turn=False)
+
+        previous = native_ext._set_search_features(0)
+        self.addCleanup(native_ext._set_search_features, previous)
+        full = choose_move_with_info(board.copy(), BLACK, agent=agent, config=config)
+        native_ext._set_search_features(previous)
+        pruned = choose_move_with_info(board.copy(), BLACK, agent=agent, config=config)
+
+        self.assertNotEqual(previous, 0)
+        self.assertEqual(pruned.completed_depth, full.completed_depth)
+        self.assertLess(pruned.nodes, full.nodes)
+        self.assertTrue(board.is_legal_move(pruned.move, BLACK))
+
     def test_threaded_native_search_matches_serial_native_reference(self):
+        # The serial reference is plain alpha-beta, so compare without null-move and LMR.
+        native_ext = native.require_available()
+        self.addCleanup(native_ext._set_search_features, native_ext._set_search_features(0))
         board_token = (
             "a1b,a2b,a3b,a5b,b1b,b2b,b3b,b4b,b5b,b6b,c3b,d4b,d5b,e5b,"
             "f5w,g4w,g5w,g7w,h4w,h5w,h6w,h7w,h8w,h9w,i5w,i7w,i8w,i9w|0-0"

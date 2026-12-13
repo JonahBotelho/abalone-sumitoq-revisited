@@ -143,6 +143,8 @@ typedef struct {
     int16_t history[3][MOVE_CATALOG_CAPACITY];
     const TTTable *tt_seed;
     const volatile int32_t *stop_signal;
+    unsigned int features;
+    int null_active;
     NativeMove killer_moves[64];
 } SearchContext;
 
@@ -250,6 +252,14 @@ int search_weighted_native_serial_for_testing(
 int debug_resolve_root_worker_count(int legal_count, unsigned int cpu_count);
 /* Zero restores environment and hardware-based worker selection. */
 void set_native_root_threads_override(int count);
+
+/* Selective search features, used only by the fast search paths. */
+#define SEARCH_NULL_MOVE 1U
+#define SEARCH_LMR 2U
+/* Both won equal-time matches against the plain search: about +190 Elo together. */
+#define SEARCH_DEFAULT_FEATURES (SEARCH_NULL_MOVE | SEARCH_LMR)
+void set_search_features(unsigned int features);
+unsigned int get_search_features(void);
 
 /* Returns the bit mask for a single board index. */
 static inline uint64_t

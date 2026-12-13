@@ -16,6 +16,19 @@ typedef struct {
 } RootSearch;
 
 static int32_t g_root_threads_override;
+static unsigned int g_search_features = SEARCH_DEFAULT_FEATURES;
+
+void
+set_search_features(unsigned int features)
+{
+    g_search_features = features;
+}
+
+unsigned int
+get_search_features(void)
+{
+    return g_search_features;
+}
 
 #ifndef ABALONE_SINGLE_THREADED
 #ifdef _WIN32
@@ -1012,6 +1025,7 @@ minimax_native(
     MoveOrder order;
     uint16_t searched[MAX_MOVES];
     int searched_count = 0;
+    int reduction;
     int move_index;
     int maximizing;
     int opponent;
@@ -1094,11 +1108,52 @@ minimax_native(
         return 0;
     }
 
+    maximizing = to_move == root_player;
+    opponent = to_move == BLACK ? WHITE : BLACK;
+
+    /* Null move: if passing still clears the bound, a real move will too. Skipped inside
+     * another null search and near the move limit, where a pass changes the outcome. */
+    if ((ctx->features & SEARCH_NULL_MOVE) && ctx->fast_pruning && !ctx->null_active && depth >= 3 &&
+            (remaining_game_moves < 0 || remaining_game_moves > depth) &&
+            (maximizing ? isfinite(beta) : isfinite(alpha))) {
+        double static_eval = evaluate_cached(board, root_player, ctx, NULL);
+        if (maximizing ? static_eval >= beta : static_eval <= alpha) {
+            int null_depth = depth - 1 - (depth >= 6 ? 3 : 2);
+            double null_value = 0.0;
+            NativeMove ignored;
+            uint8_t null_flag = EXACT;
+            int status;
+            ctx->null_active = 1;
+            status = minimax_native(board, opponent, root_player, null_depth > 0 ? null_depth : 0,
+                next_remaining_game_moves(remaining_game_moves), max_quiescence_depth,
+                maximizing ? nextafter(beta, -INFINITY) : alpha,
+                maximizing ? beta : nextafter(alpha, INFINITY),
+                ctx, nodes, &null_value, &ignored, &null_flag);
+            ctx->null_active = 0;
+            if (status != 0) {
+                return status;
+            }
+            if (maximizing ? null_value >= beta : null_value <= alpha) {
+                /* Fail hard: a won line found after a pass proves nothing about mate distance. */
+                double bound = maximizing ? beta : alpha;
+                flag = maximizing ? (bound >= initial_beta ? LOWERBOUND : EXACT)
+                                  : (bound <= initial_alpha ? UPPERBOUND : EXACT);
+                move_clear(out_move);
+                if (!tt_store(&ctx->tt, key, depth, bound, flag, out_move)) {
+                    return -1;
+                }
+                *out_value = bound;
+                if (out_flag != NULL) {
+                    *out_flag = flag;
+                }
+                return 0;
+            }
+        }
+    }
+
     /* Tactical plies occupy the first slices. Each active full ply has its own slice. */
     legal_moves = ctx->move_scratch +
         ((size_t) (max_quiescence_depth > 0 ? max_quiescence_depth : 0) + (size_t) (depth - 1)) * MAX_MOVES;
-    maximizing = to_move == root_player;
-    opponent = to_move == BLACK ? WHITE : BLACK;
     move_clear(&best_move);
     best_value = maximizing ? -INFINITY : INFINITY;
     killer = depth < (int) (sizeof(ctx->killer_moves) / sizeof(ctx->killer_moves[0])) ?
@@ -1169,7 +1224,31 @@ minimax_native(
                 }
             }
         }
-        if (ctx->fast_pruning && depth == 1 && child_remaining_game_moves != 0 &&
+        reduction = 0;
+        if ((ctx->features & SEARCH_LMR) && ctx->fast_pruning && depth >= 3 && searched_count >= 3 &&
+                !is_terminal_position(&child)) {
+            uint8_t ahead = g_neighbors[move->leading][move->dir_idx];
+            int pushes = move->is_inline && move->count >= 2 && ahead != INVALID_INDEX &&
+                board->cells[ahead] == (uint8_t) opponent;
+            if (!pushes && (killer == NULL || move->id != killer->id)) {
+                reduction = searched_count >= 8 && depth >= 4 ? 2 : 1;
+            }
+        }
+        status = 0;
+        if (reduction > 0) {
+            /* Late quiet moves get a shallower look first; only a fail high earns full depth. */
+            status = minimax_native(&child, opponent, root_player, depth - 1 - reduction,
+                child_remaining_game_moves, max_quiescence_depth, probe_alpha, probe_beta, ctx, nodes,
+                &child_value, &child_best_reply, &child_flag);
+            if (status == 0 && (maximizing ? child_value > alpha : child_value < beta)) {
+                reduction = 0;
+            }
+        }
+        if (status == 0 && reduction > 0) {
+            /* The reduced probe stands. */
+        } else if (status != 0) {
+            return status;
+        } else if (ctx->fast_pruning && depth == 1 && child_remaining_game_moves != 0 &&
                 max_quiescence_depth > 0 && !is_terminal_position(&child)) {
             status = quiescence_native(&child, opponent, root_player, max_quiescence_depth,
                 child_remaining_game_moves, alpha, beta, ctx, nodes,
@@ -1254,6 +1333,7 @@ init_search_context(
 
     memset(ctx, 0, sizeof(*ctx));
     memcpy(ctx->weights, weights, sizeof(double) * FEATURE_COUNT);
+    ctx->features = g_search_features;
     ctx->tie_break_lexicographic = tie_break_lexicographic;
     ctx->deadline_at = deadline_at;
     if (plies > SIZE_MAX / (MAX_MOVES * sizeof(NativeMove))) {

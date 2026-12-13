@@ -501,12 +501,29 @@ py_resolve_root_worker_count(PyObject *self, PyObject *args)
     return PyLong_FromLong(debug_resolve_root_worker_count(legal_count, cpu_count));
 }
 
+/* Test hook: sets the selective search features for later searches and returns the old mask. */
+static PyObject *
+py_set_search_features(PyObject *self, PyObject *args)
+{
+    unsigned int features;
+    unsigned int previous;
+
+    (void) self;
+    if (!PyArg_ParseTuple(args, "I", &features)) {
+        return NULL;
+    }
+    previous = get_search_features();
+    set_search_features(features);
+    return PyLong_FromUnsignedLong(previous);
+}
+
 static PyMethodDef module_methods[] = {
     {"generate_legal_moves", py_generate_legal_moves, METH_VARARGS, "Generate legal moves from a compact board payload."},
     {"evaluate_weighted", py_evaluate_weighted, METH_VARARGS, "Evaluate a board using shared heuristic weights."},
     {"search_weighted", py_search_weighted, METH_VARARGS, "Run the native weighted minimax search."},
     {"_search_weighted_serial", py_search_weighted_serial, METH_VARARGS, "Internal serial native search hook for parity tests."},
     {"_resolve_root_worker_count", py_resolve_root_worker_count, METH_VARARGS, "Internal helper for root worker-count tests."},
+    {"_set_search_features", py_set_search_features, METH_VARARGS, "Internal hook to toggle selective search features."},
     {NULL, NULL, 0, NULL},
 };
 
