@@ -1903,6 +1903,36 @@ cleanup:
     return status;
 }
 
+#define ITERATION_TIME_SLOTS 64
+
+/* Predicts depth d from two-ply growth, t(d) ~ t(d-2) * t(d-1) / t(d-3), since odd and even
+ * iterations grow at different rates. Unfinished iterations are discarded, so starting one
+ * that cannot finish only burns clock time. Actual times land between 0.25x and 1.9x the
+ * estimate, so skip only when even half of it overruns the deadline. */
+static int
+next_depth_fits(const double *iteration_seconds, int next_depth, double deadline_at)
+{
+    double last;
+    double predicted;
+    if (deadline_at < 0.0 || next_depth < 3 || next_depth >= ITERATION_TIME_SLOTS) {
+        return 1;
+    }
+    last = iteration_seconds[next_depth - 1];
+    if (last < 0.005) {
+        return 1;
+    }
+    if (next_depth >= 4 && iteration_seconds[next_depth - 3] > 0.0005) {
+        predicted = iteration_seconds[next_depth - 2] *
+            (last / iteration_seconds[next_depth - 3]);
+    } else {
+        predicted = 4.0 * last;
+    }
+    if (predicted < last) {
+        predicted = last;
+    }
+    return monotonic_seconds() + 0.5 * predicted < deadline_at;
+}
+
 /* Evaluate the first move in a normal iteration and recover a failed aspiration. */
 static int
 prove_first_root_move(
@@ -1967,6 +1997,7 @@ search_weighted_native_single_threaded_fast(
     uint64_t root_key = tt_key_for_state(root->board, root->player, TT_MODE_FULL,
                                          root->root_remaining_game_moves);
     uint64_t total_nodes = 0;
+    double iteration_seconds[ITERATION_TIME_SLOTS] = {0.0};
     int completed_depth = 0;
     int depth;
     int status = 0;
@@ -1984,6 +2015,12 @@ search_weighted_native_single_threaded_fast(
     for (depth = 1; depth <= requested_depth; ++depth) {
         int best_index = -1;
         double score;
+        double iteration_start;
+        if (!next_depth_fits(iteration_seconds, depth, deadline_at)) {
+            status = 1;
+            break;
+        }
+        iteration_start = deadline_at >= 0.0 ? monotonic_seconds() : 0.0;
         memcpy(ordered_root, legal_moves, sizeof(*legal_moves) * (size_t) legal_count);
         order_moves(root->board, root->player, ordered_root, legal_count,
                     completed_depth > 0 ? &best_move : &g_move_catalog[0].move,
@@ -2001,6 +2038,9 @@ search_weighted_native_single_threaded_fast(
         best_score = score;
         completed_depth = depth;
         parity_scores[depth & 1] = score;
+        if (deadline_at >= 0.0 && depth < ITERATION_TIME_SLOTS) {
+            iteration_seconds[depth] = monotonic_seconds() - iteration_start;
+        }
         if (!tt_store(&ctx->tt, root_key, depth, score, EXACT, &best_move)) {
             status = -1;
             goto cleanup;
@@ -2042,6 +2082,7 @@ search_weighted_native_threaded(
     double budget = deadline_at - start_time;
     double spread = fabs(weights[1]) + fabs(weights[2]) + fabs(weights[4]) + 1.0;
     uint64_t total_nodes = 0;
+    double iteration_seconds[ITERATION_TIME_SLOTS] = {0.0};
     int completed_depth = 0;
     int timed_out = 0;
     int depth;
@@ -2076,7 +2117,13 @@ search_weighted_native_threaded(
         double score;
         double guess;
         int speculative;
+        double iteration_start;
 
+        if (!next_depth_fits(iteration_seconds, depth, deadline_at)) {
+            timed_out = 1;
+            break;
+        }
+        iteration_start = has_deadline ? monotonic_seconds() : 0.0;
         if (completed_depth >= 8 && requested_depth - completed_depth == 2 &&
                 (!has_deadline || monotonic_seconds() - start_time < 0.14 * budget)) {
             intermediate_depth = has_deadline ? depth : 0;
@@ -2149,6 +2196,9 @@ search_weighted_native_threaded(
         completed_depth = depth;
         earlier_scores[parity] = guess;
         parity_scores[parity] = score;
+        if (has_deadline && depth < ITERATION_TIME_SLOTS) {
+            iteration_seconds[depth] = monotonic_seconds() - iteration_start;
+        }
         if (!tt_store(&ctx->tt, tt_key_for_state(root->board, root->player, TT_MODE_FULL,
                                                    root->root_remaining_game_moves),
                       depth, score, EXACT, &best_move)) {
