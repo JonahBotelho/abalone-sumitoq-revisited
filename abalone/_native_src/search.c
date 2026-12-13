@@ -814,16 +814,19 @@ quiescence_native(
         return 0;
     }
 
+    /* A stored bound may have narrowed the window. Like the full search, label the result
+     * against the caller's window, or a full-window probe sees a bound and cannot finish. */
     maximizing = to_move == root_player;
     if (maximizing) {
         if (stand_pat >= beta) {
+            flag = stand_pat >= initial_beta ? LOWERBOUND : EXACT;
             move_clear(out_move);
-            if (!ctx->fast_pruning && !tt_store(&ctx->tt, key, remaining_depth, stand_pat, LOWERBOUND, out_move)) {
+            if (!ctx->fast_pruning && !tt_store(&ctx->tt, key, remaining_depth, stand_pat, flag, out_move)) {
                 return -1;
             }
             *out_value = stand_pat;
             if (out_flag != NULL) {
-                *out_flag = LOWERBOUND;
+                *out_flag = flag;
             }
             return 0;
         }
@@ -833,13 +836,14 @@ quiescence_native(
         best_value = stand_pat;
     } else {
         if (stand_pat <= alpha) {
+            flag = stand_pat <= initial_alpha ? UPPERBOUND : EXACT;
             move_clear(out_move);
-            if (!ctx->fast_pruning && !tt_store(&ctx->tt, key, remaining_depth, stand_pat, UPPERBOUND, out_move)) {
+            if (!ctx->fast_pruning && !tt_store(&ctx->tt, key, remaining_depth, stand_pat, flag, out_move)) {
                 return -1;
             }
             *out_value = stand_pat;
             if (out_flag != NULL) {
-                *out_flag = UPPERBOUND;
+                *out_flag = flag;
             }
             return 0;
         }
