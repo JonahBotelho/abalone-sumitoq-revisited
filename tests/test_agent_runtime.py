@@ -449,12 +449,14 @@ class AgentRuntimeTests(unittest.TestCase):
             self.assertEqual(native_ext._resolve_root_worker_count(20, 1), 0)
             self.assertEqual(native_ext._resolve_root_worker_count(20, 2), 1)
 
-    def test_native_root_worker_default_caps_at_four_on_high_core_hosts(self):
+    def test_native_root_worker_default_uses_most_cores_on_high_core_hosts(self):
         native_ext = native.require_available()
 
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("ABALONE_NATIVE_ROOT_THREADS", None)
-            self.assertEqual(native_ext._resolve_root_worker_count(20, 32), 4)
+            self.assertEqual(native_ext._resolve_root_worker_count(100, 20), 19)
+            self.assertEqual(native_ext._resolve_root_worker_count(100, 64), 32)
+            self.assertEqual(native_ext._resolve_root_worker_count(20, 32), 19)
 
     def test_native_root_worker_env_override_takes_precedence(self):
         native_ext = native.require_available()

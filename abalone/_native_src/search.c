@@ -245,6 +245,13 @@ configured_root_worker_count(void)
     return configured > 0 ? configured : 0;
 }
 
+/* The Wasm build preallocates four pthreads, and growing the pool from a worker can stall. */
+#ifdef __EMSCRIPTEN__
+#define ROOT_WORKER_DEFAULT_CAP 4
+#else
+#define ROOT_WORKER_DEFAULT_CAP 32
+#endif
+
 /* Caps root-search worker count to remaining root moves using either an env override or default. */
 static int
 resolve_root_worker_count_with_cpu_count(int legal_count, unsigned int cpu_count)
@@ -261,8 +268,8 @@ resolve_root_worker_count_with_cpu_count(int legal_count, unsigned int cpu_count
         max_workers = configured_workers;
     } else {
         max_workers = (int) cpu_count - 1;
-        if (max_workers > 4) {
-            max_workers = 4;
+        if (max_workers > ROOT_WORKER_DEFAULT_CAP) {
+            max_workers = ROOT_WORKER_DEFAULT_CAP;
         } else if (max_workers < 0) {
             max_workers = 0;
         }
@@ -323,12 +330,15 @@ next_remaining_game_moves(int remaining_game_moves)
 #error ABALONE_TT_MAX_ENTRIES must be a positive power of two
 #endif
 static int
-tt_init(TTTable *table, size_t capacity)
+tt_init_limited(TTTable *table, size_t capacity, size_t limit)
 {
     TTEntry *entries;
     size_t actual_capacity = 1;
-    if (capacity > ABALONE_TT_MAX_ENTRIES) {
-        capacity = ABALONE_TT_MAX_ENTRIES;
+    if (limit == 0 || limit > ABALONE_TT_MAX_ENTRIES) {
+        limit = ABALONE_TT_MAX_ENTRIES;
+    }
+    if (capacity > limit) {
+        capacity = limit;
     }
     while (actual_capacity < capacity) {
         actual_capacity <<= 1;
@@ -340,7 +350,14 @@ tt_init(TTTable *table, size_t capacity)
     table->entries = entries;
     table->capacity = actual_capacity;
     table->size = 0;
+    table->limit = limit;
     return 1;
+}
+
+static int
+tt_init(TTTable *table, size_t capacity)
+{
+    return tt_init_limited(table, capacity, ABALONE_TT_MAX_ENTRIES);
 }
 
 /* Clones an existing transposition table so worker threads inherit prior search state. */
@@ -365,6 +382,7 @@ tt_clone(TTTable *table, const TTTable *source)
     memcpy(table->entries, source->entries, bytes);
     table->capacity = source->capacity;
     table->size = source->size;
+    table->limit = source->limit;
     return 1;
 }
 #endif
@@ -389,7 +407,7 @@ tt_lookup(const TTTable *table, uint64_t key)
         return NULL;
     }
     idx = (size_t) ((key ^ (key >> 32)) & (table->capacity - 1));
-    probes = table->capacity >= ABALONE_TT_MAX_ENTRIES ? TT_CAPPED_PROBE_WINDOW : table->capacity;
+    probes = table->capacity >= table->limit ? TT_CAPPED_PROBE_WINDOW : table->capacity;
     while (probes-- > 0 && table->entries[idx].used) {
         if (table->entries[idx].key == key) {
             return &table->entries[idx];
@@ -427,7 +445,7 @@ tt_store_slot(TTTable *table, uint64_t key)
     unsigned int probes = TT_CAPPED_PROBE_WINDOW;
     TTEntry *victim = &table->entries[idx];
 
-    if (table->capacity < ABALONE_TT_MAX_ENTRIES) {
+    if (table->capacity < table->limit) {
         while (table->entries[idx].used && table->entries[idx].key != key) {
             idx = (idx + 1) & mask;
         }
@@ -454,7 +472,7 @@ tt_rehash(TTTable *table, size_t new_capacity)
 {
     TTTable replacement;
     size_t idx;
-    if (!tt_init(&replacement, new_capacity)) {
+    if (!tt_init_limited(&replacement, new_capacity, table->limit)) {
         return 0;
     }
     for (idx = 0; idx < table->capacity; ++idx) {
@@ -474,7 +492,7 @@ static int
 tt_store(TTTable *table, uint64_t key, int depth, double value, uint8_t flag, const NativeMove *move)
 {
     TTEntry *slot = tt_store_slot(table, key);
-    if (!slot->used && table->capacity < ABALONE_TT_MAX_ENTRIES &&
+    if (!slot->used && table->capacity < table->limit &&
             (table->size + 1) * 10 >= table->capacity * 7) {
         if (!tt_rehash(table, table->capacity << 1)) {
             return 0;
@@ -1340,6 +1358,18 @@ root_cutoff(const RootSearch *root, int candidate, int incumbent, double score)
 }
 
 #ifndef ABALONE_SINGLE_THREADED
+/* Workers split a fixed TT budget, four full tables, so memory stays flat as workers grow. */
+static size_t
+worker_tt_limit(int worker_count)
+{
+    size_t budget = (size_t) ABALONE_TT_MAX_ENTRIES * 4U;
+    size_t limit = ABALONE_TT_MAX_ENTRIES;
+    while (limit > 65536U && limit * (size_t) worker_count > budget) {
+        limit >>= 1;
+    }
+    return limit;
+}
+
 /* Workers share exact incumbents and keep their recursive search state private. */
 static void
 drain_root_jobs(RootSearchThreadPool *pool, SearchContext *ctx)
@@ -1425,7 +1455,7 @@ root_search_worker_loop(RootSearchWorker *worker)
         ctx->tt_seed = &pool->tt_seed_snapshot;
         ctx->deadline_polls = 0;
         memset(ctx->killer_moves, 0, sizeof(ctx->killer_moves));
-        if (ready && tt_init(&ctx->tt, 1024U)) {
+        if (ready && tt_init_limited(&ctx->tt, 1024U, worker_tt_limit(pool->worker_count))) {
             drain_root_jobs(pool, ctx);
         } else {
             root_mutex_lock(&pool->mutex);

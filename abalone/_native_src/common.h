@@ -126,6 +126,7 @@ typedef struct {
     TTEntry *entries;
     size_t capacity;
     size_t size;
+    size_t limit; /* power of two, at most ABALONE_TT_MAX_ENTRIES */
 } TTTable;
 
 typedef struct EvalCache EvalCache;
