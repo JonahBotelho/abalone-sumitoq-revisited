@@ -665,6 +665,29 @@ ctx_tt_lookup(SearchContext *ctx, uint64_t key)
     return tt_lookup_seeded(ctx, key);
 }
 
+/* Starts loading the slot a child will probe, so the miss overlaps the work before it. */
+static inline void
+ctx_tt_prefetch(const SearchContext *ctx, const BoardState *child, int to_move, int mode, int remaining_game_moves)
+{
+    uint64_t key = tt_key_for_state(child, to_move, mode, remaining_game_moves);
+    size_t mix = (size_t) (key ^ (key >> 32));
+    const char *address;
+    if (ctx->shared_tt != NULL) {
+        address = (const char *) &ctx->shared_tt->entries[(mix & ctx->shared_tt->bucket_mask) * SHARED_TT_WAYS];
+    } else if (ctx->tt.capacity != 0) {
+        address = (const char *) &ctx->tt.entries[mix & (ctx->tt.capacity - 1)];
+    } else {
+        return;
+    }
+#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+    _mm_prefetch(address, _MM_HINT_T0);
+#elif defined(__GNUC__) || defined(__clang__)
+    __builtin_prefetch(address);
+#else
+    (void) address;
+#endif
+}
+
 static int
 ctx_tt_store(SearchContext *ctx, uint64_t key, int depth, double value, uint8_t flag, const NativeMove *move)
 {
@@ -1067,6 +1090,7 @@ quiescence_native(
 
         move = &tactical_moves[move_order_next(&order)];
         apply_move_native(&child, move, to_move);
+        ctx_tt_prefetch(ctx, &child, opponent, TT_MODE_QUIESCENCE, child_remaining_game_moves);
         status = quiescence_native(
             &child,
             opponent,
@@ -1377,7 +1401,7 @@ minimax_native(
             break;
         }
         if (move_index == 0) {
-            legal_count = generate_legal_moves_native(board, to_move, legal_moves);
+            legal_count = generate_search_moves_native(board, to_move, legal_moves);
             if (legal_count < 0) {
                 return -1;
             }
@@ -1416,6 +1440,8 @@ minimax_native(
         }
 
         apply_move_native(&child, move, to_move);
+        ctx_tt_prefetch(ctx, &child, opponent, depth == 1 ? TT_MODE_QUIESCENCE : TT_MODE_FULL,
+                        child_remaining_game_moves);
         probe_alpha = alpha;
         probe_beta = beta;
         if (ctx->fast_pruning && depth >= 2 && searched_count > 0) {

@@ -23,8 +23,6 @@ uint8_t g_cols[CELL_COUNT];
 uint8_t g_neighbors[CELL_COUNT][DIR_COUNT];
 uint8_t g_bit_index[CELL_COUNT];
 uint8_t g_cell_index[CELL_COUNT];
-const uint8_t g_shift_distance[DIR_COUNT] = {1, 60, 13, 48, 14, 47};
-uint64_t g_shift_sources[DIR_COUNT][2];
 uint64_t g_adj_masks[CELL_COUNT];
 uint8_t g_edge_risk[CELL_COUNT];
 uint8_t g_edge_pressure[CELL_COUNT];
@@ -146,6 +144,7 @@ init_tables_impl(void)
     int board_col;
     int cell_idx;
     uint64_t seed;
+    uint64_t shift_sources[DIR_COUNT][2] = {{0}};
 
     memset(g_pos_index, -1, sizeof(g_pos_index));
     cell_idx = 0;
@@ -181,7 +180,7 @@ init_tables_impl(void)
                 if (mapped_index >= 0) {
                     neighbor = (uint8_t) mapped_index;
                     mask |= bit_for(neighbor);
-                    g_shift_sources[direction_idx][g_bit_index[cell_idx] > g_bit_index[neighbor]]
+                    shift_sources[direction_idx][g_bit_index[cell_idx] > g_bit_index[neighbor]]
                         |= bit_for((uint8_t) cell_idx);
                     degree += 1;
                 }
@@ -224,6 +223,11 @@ init_tables_impl(void)
             g_lmr_reductions[board_row][board_col] =
                 (int8_t) (0.5 + log((double) board_row) * log((double) board_col) / 2.25);
         }
+    }
+
+    /* shift_bits uses hard-coded masks; they must match the geometry built above. */
+    if (memcmp(shift_sources, SHIFT_SOURCES, sizeof(shift_sources)) != 0) {
+        abort();
     }
 
     init_move_catalog();

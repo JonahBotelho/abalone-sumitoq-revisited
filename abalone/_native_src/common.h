@@ -59,8 +59,6 @@ extern uint8_t g_cols[CELL_COUNT];
 extern uint8_t g_neighbors[CELL_COUNT][DIR_COUNT];
 extern uint8_t g_bit_index[CELL_COUNT];
 extern uint8_t g_cell_index[CELL_COUNT];
-extern const uint8_t g_shift_distance[DIR_COUNT];
-extern uint64_t g_shift_sources[DIR_COUNT][2];
 extern uint64_t g_adj_masks[CELL_COUNT];
 extern uint8_t g_edge_risk[CELL_COUNT];
 extern uint8_t g_edge_pressure[CELL_COUNT];
@@ -183,6 +181,8 @@ int board_init(BoardState *board, const uint8_t *cells, int black_score, int whi
 void board_set_cell(BoardState *board, uint8_t idx, uint8_t color);
 int generate_legal_moves_native(const BoardState *board, int player, NativeMove *moves);
 int generate_push_moves_native(const BoardState *board, int player, NativeMove *moves);
+/* Legal moves in bitboard order, for search paths that rank moves themselves. */
+int generate_search_moves_native(const BoardState *board, int player, NativeMove *moves);
 double evaluate_weighted_native(const BoardState *board, int player, const double *weights);
 double evaluate_cached(const BoardState *board, int player, SearchContext *ctx, uint8_t *push_sides);
 int is_catalog_move_legal(const BoardState *board, int player, const NativeMove *move);
@@ -285,13 +285,26 @@ bit_for(uint8_t idx)
     return 1ULL << g_bit_index[idx];
 }
 
+/* Cells whose neighbor exists in each direction, split by whether the neighbor's bit index
+ * is higher or lower. Constants let the compiler fold shifts in unrolled direction loops;
+ * init_tables checks them against the geometry it builds. */
+static const uint64_t SHIFT_SOURCES[DIR_COUNT][2] = {
+    {0x0FEF7F7DFBF7DFDEULL, 0x1000000000000000ULL},
+    {0x0000000000000001ULL, 0x1FDEFEFBF7EFBFBCULL},
+    {0x0000FFFBFFEFFFBFULL, 0x1FC0000000000000ULL},
+    {0x0000000000001FC0ULL, 0x1FFF7FFDFFF7E000ULL},
+    {0x00007F7FFBFFDFFEULL, 0x1FE0800000000000ULL},
+    {0x0000000000003FC1ULL, 0x1FDFFEFFF7FF8000ULL},
+};
+static const uint8_t SHIFT_DISTANCE[DIR_COUNT] = {1, 60, 13, 48, 14, 47};
+
 /* Shifts only sources whose neighbor exists in the requested direction. */
 static inline uint64_t
 shift_bits(uint64_t bits, uint8_t dir)
 {
-    unsigned int distance = g_shift_distance[dir];
-    return ((bits & g_shift_sources[dir][0]) << distance) |
-        ((bits & g_shift_sources[dir][1]) >> (CELL_COUNT - distance));
+    unsigned int distance = SHIFT_DISTANCE[dir];
+    return ((bits & SHIFT_SOURCES[dir][0]) << distance) |
+        ((bits & SHIFT_SOURCES[dir][1]) >> (CELL_COUNT - distance));
 }
 
 /* Returns the index of the lowest set bit in a nonzero bitboard. */
