@@ -83,6 +83,12 @@ struct RootSearchThreadPool {
     TTTable tt_seed_snapshot;
     int worker_count;
     RootSearchWorker *workers;
+    /* Lazy SMP state: helpers search the whole root until lazy_stop is raised. */
+    int lazy_mode;
+    volatile int32_t lazy_stop;
+    struct SharedTT *shared_tt;
+    const NativeMove *lazy_moves;
+    int lazy_count;
 };
 
 static RootSearchThreadPool g_root_pool;
@@ -536,6 +542,139 @@ tt_key_for_state(const BoardState *board, int to_move, int mode, int remaining_g
     return key;
 }
 
+/* Lockless table shared by Lazy SMP threads. Each slot stores key ^ data0 ^ data1, so a read
+ * that races a write fails the key check and counts as a miss. data1 packs depth (16 bits),
+ * move id (16), flag (8) and the search generation (24); generation 0 is never live, so a
+ * zeroed slot or one left by an older search never matches. */
+typedef struct {
+    volatile uint64_t check;
+    volatile uint64_t data0;
+    volatile uint64_t data1;
+} SharedTTEntry;
+
+#define SHARED_TT_WAYS 4U
+#define SHARED_TT_ENTRIES ((size_t) ABALONE_TT_MAX_ENTRIES * 2U)
+
+typedef struct SharedTT {
+    SharedTTEntry *entries;
+    size_t bucket_mask;
+    uint32_t generation;
+} SharedTT;
+
+static uint64_t
+shared_pack(int depth, uint16_t move_id, uint8_t flag, uint32_t generation)
+{
+    return (uint64_t) (uint16_t) (int16_t) depth | ((uint64_t) move_id << 16) |
+        ((uint64_t) flag << 32) | ((uint64_t) (generation & 0xFFFFFFU) << 40);
+}
+
+static int
+shared_tt_lookup(const SharedTT *table, uint64_t key, TTEntry *out)
+{
+    const SharedTTEntry *bucket = &table->entries[((key ^ (key >> 32)) & table->bucket_mask) * SHARED_TT_WAYS];
+    uint64_t live = (uint64_t) (table->generation & 0xFFFFFFU);
+    unsigned int way;
+    for (way = 0; way < SHARED_TT_WAYS; ++way) {
+        uint64_t data0 = bucket[way].data0;
+        uint64_t data1 = bucket[way].data1;
+        uint64_t check = bucket[way].check;
+        if ((check ^ data0 ^ data1) == key && (data1 >> 40) == live) {
+            out->key = key;
+            memcpy(&out->value, &data0, sizeof(double));
+            out->depth = (int16_t) (uint16_t) (data1 & 0xFFFFU);
+            out->move_id = (uint16_t) ((data1 >> 16) & 0xFFFFU);
+            out->flag = (uint8_t) ((data1 >> 32) & 0xFFU);
+            out->used = 1;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Replaces the same key, else a stale or empty slot, else the shallowest live entry. */
+static void
+shared_tt_store(SharedTT *table, uint64_t key, int depth, double value, uint8_t flag, uint16_t move_id)
+{
+    SharedTTEntry *bucket = &table->entries[((key ^ (key >> 32)) & table->bucket_mask) * SHARED_TT_WAYS];
+    uint64_t live = (uint64_t) (table->generation & 0xFFFFFFU);
+    SharedTTEntry *victim = NULL;
+    int victim_depth = INT32_MAX;
+    uint64_t data0;
+    uint64_t data1;
+    unsigned int way;
+    for (way = 0; way < SHARED_TT_WAYS; ++way) {
+        uint64_t slot0 = bucket[way].data0;
+        uint64_t slot1 = bucket[way].data1;
+        uint64_t check = bucket[way].check;
+        int slot_depth;
+        if ((slot1 >> 40) != live) {
+            if (victim_depth > INT32_MIN) {
+                victim = &bucket[way];
+                victim_depth = INT32_MIN;
+            }
+            continue;
+        }
+        if ((check ^ slot0 ^ slot1) == key) {
+            victim = &bucket[way];
+            break;
+        }
+        slot_depth = (int16_t) (uint16_t) (slot1 & 0xFFFFU);
+        if (slot_depth < victim_depth) {
+            victim = &bucket[way];
+            victim_depth = slot_depth;
+        }
+    }
+    memcpy(&data0, &value, sizeof(double));
+    data1 = shared_pack(depth, move_id, flag, table->generation);
+    victim->data0 = data0;
+    victim->data1 = data1;
+    victim->check = key ^ data0 ^ data1;
+}
+
+/* Starts a new search generation, allocating the table on first use. */
+static int
+shared_tt_begin(SharedTT *table)
+{
+    if (table->entries == NULL) {
+        table->entries = (SharedTTEntry *) calloc(SHARED_TT_ENTRIES, sizeof(SharedTTEntry));
+        if (table->entries == NULL) {
+            return 0;
+        }
+        table->bucket_mask = SHARED_TT_ENTRIES / SHARED_TT_WAYS - 1U;
+    }
+    if ((++table->generation & 0xFFFFFFU) == 0) {
+        ++table->generation;
+    }
+    return 1;
+}
+
+static void
+shared_tt_free(SharedTT *table)
+{
+    free(table->entries);
+    table->entries = NULL;
+}
+
+/* The returned entry is valid until the next lookup on this context. */
+static const TTEntry *
+ctx_tt_lookup(SearchContext *ctx, uint64_t key)
+{
+    if (ctx->shared_tt != NULL) {
+        return shared_tt_lookup(ctx->shared_tt, key, &ctx->probe) ? &ctx->probe : NULL;
+    }
+    return tt_lookup_seeded(ctx, key);
+}
+
+static int
+ctx_tt_store(SearchContext *ctx, uint64_t key, int depth, double value, uint8_t flag, const NativeMove *move)
+{
+    if (ctx->shared_tt != NULL) {
+        shared_tt_store(ctx->shared_tt, key, depth, value, flag, move->id);
+        return 1;
+    }
+    return tt_store(&ctx->tt, key, depth, value, flag, move);
+}
+
 /* Checks whether the active search deadline has been reached. */
 static int
 deadline_reached(const SearchContext *ctx)
@@ -775,7 +914,7 @@ quiescence_native(
     *nodes += 1;
 
     key = tt_key_for_state(board, to_move, TT_MODE_QUIESCENCE, remaining_game_moves);
-    entry = tt_lookup_seeded(ctx, key);
+    entry = ctx_tt_lookup(ctx, key);
     if (entry != NULL && entry->depth >= remaining_depth) {
         if (entry->flag == EXACT) {
             *out_value = entry->value;
@@ -807,7 +946,7 @@ quiescence_native(
 
     if (terminal_value(board, root_player, remaining_depth, &stand_pat)) {
         move_clear(out_move);
-        if (!ctx->fast_pruning && !tt_store(&ctx->tt, key, remaining_depth, stand_pat, EXACT, out_move)) {
+        if (!ctx->fast_pruning && !ctx_tt_store(ctx, key, remaining_depth, stand_pat, EXACT, out_move)) {
             return -1;
         }
         *out_value = stand_pat;
@@ -817,7 +956,7 @@ quiescence_native(
     stand_pat = evaluate_cached(board, root_player, ctx, &push_sides);
     if (remaining_depth <= 0 || board_terminal(board) || remaining_game_moves == 0) {
         move_clear(out_move);
-        if (!ctx->fast_pruning && !tt_store(&ctx->tt, key, remaining_depth, stand_pat, EXACT, out_move)) {
+        if (!ctx->fast_pruning && !ctx_tt_store(ctx, key, remaining_depth, stand_pat, EXACT, out_move)) {
             return -1;
         }
         *out_value = stand_pat;
@@ -834,7 +973,7 @@ quiescence_native(
         if (stand_pat >= beta) {
             flag = stand_pat >= initial_beta ? LOWERBOUND : EXACT;
             move_clear(out_move);
-            if (!ctx->fast_pruning && !tt_store(&ctx->tt, key, remaining_depth, stand_pat, flag, out_move)) {
+            if (!ctx->fast_pruning && !ctx_tt_store(ctx, key, remaining_depth, stand_pat, flag, out_move)) {
                 return -1;
             }
             *out_value = stand_pat;
@@ -851,7 +990,7 @@ quiescence_native(
         if (stand_pat <= alpha) {
             flag = stand_pat <= initial_alpha ? UPPERBOUND : EXACT;
             move_clear(out_move);
-            if (!ctx->fast_pruning && !tt_store(&ctx->tt, key, remaining_depth, stand_pat, flag, out_move)) {
+            if (!ctx->fast_pruning && !ctx_tt_store(ctx, key, remaining_depth, stand_pat, flag, out_move)) {
                 return -1;
             }
             *out_value = stand_pat;
@@ -896,7 +1035,7 @@ quiescence_native(
     }
     if (tactical_count == 0) {
         move_clear(out_move);
-        if (!ctx->fast_pruning && !tt_store(&ctx->tt, key, remaining_depth, stand_pat, EXACT, out_move)) {
+        if (!ctx->fast_pruning && !ctx_tt_store(ctx, key, remaining_depth, stand_pat, EXACT, out_move)) {
             return -1;
         }
         *out_value = stand_pat;
@@ -981,7 +1120,7 @@ quiescence_native(
     } else if (best_value >= initial_beta) {
         flag = LOWERBOUND;
     }
-    if (!tt_store(&ctx->tt, key, remaining_depth, best_value, flag, &best_move)) {
+    if (!ctx_tt_store(ctx, key, remaining_depth, best_value, flag, &best_move)) {
         return -1;
     }
 
@@ -1014,7 +1153,7 @@ fail_hard(
     uint8_t flag = maximizing ? (bound >= initial_beta ? LOWERBOUND : EXACT)
                               : (bound <= initial_alpha ? UPPERBOUND : EXACT);
     move_clear(out_move);
-    if (!tt_store(&ctx->tt, key, depth, bound, flag, out_move)) {
+    if (!ctx_tt_store(ctx, key, depth, bound, flag, out_move)) {
         return -1;
     }
     *out_value = bound;
@@ -1100,7 +1239,7 @@ minimax_native(
     *nodes += 1;
 
     key = tt_key_for_state(board, to_move, TT_MODE_FULL, remaining_game_moves);
-    entry = tt_lookup_seeded(ctx, key);
+    entry = ctx_tt_lookup(ctx, key);
     if (entry != NULL && entry->depth >= depth) {
         if (entry->flag == EXACT) {
             *out_value = entry->value;
@@ -1380,7 +1519,7 @@ minimax_native(
     } else if (best_value >= initial_beta) {
         flag = LOWERBOUND;
     }
-    if (!tt_store(&ctx->tt, key, depth, best_value, flag, &best_move)) {
+    if (!ctx_tt_store(ctx, key, depth, best_value, flag, &best_move)) {
         return -1;
     }
 
@@ -1582,6 +1721,64 @@ drain_root_jobs(RootSearchThreadPool *pool, SearchContext *ctx)
     }
 }
 
+static int prove_root_depth(
+    const RootSearch *root, int depth, int legal_count,
+    double guess, double spread, SearchContext *ctx,
+    uint64_t *nodes, int *best_index, double *score
+);
+
+static double
+aspiration_spread(const double *weights)
+{
+    return fabs(weights[1]) + fabs(weights[2]) + fabs(weights[4]) + 1.0;
+}
+
+/* A Lazy SMP helper runs its own iterative deepening over the whole root. Its results only
+ * reach the main thread through the shared table. Odd helpers start a ply ahead so the
+ * threads spread over two depths instead of repeating the same tree in lockstep. */
+static void
+lazy_helper_search(RootSearchThreadPool *pool, int helper_index, SearchContext *ctx)
+{
+    RootSearch root = pool->root;
+    NativeMove *ordered = (NativeMove *) malloc(sizeof(NativeMove) * MAX_MOVES);
+    uint64_t root_key = tt_key_for_state(root.board, root.player, TT_MODE_FULL, root.root_remaining_game_moves);
+    double parity_scores[2] = {NAN, NAN};
+    double spread = aspiration_spread(pool->weights);
+    uint64_t nodes = 0;
+    int depth;
+
+    if (ordered == NULL) {
+        return;
+    }
+    root.ordered_root = ordered;
+    for (depth = 1 + (helper_index & 1); depth <= pool->requested_depth; ++depth) {
+        const TTEntry *entry = ctx_tt_lookup(ctx, root_key);
+        NativeMove hint = entry != NULL ? g_move_catalog[entry->move_id].move : g_move_catalog[0].move;
+        int best_index = -1;
+        double score = 0.0;
+        int status;
+
+        if (search_signal_set(&pool->lazy_stop)) {
+            break;
+        }
+        memcpy(ordered, pool->lazy_moves, sizeof(NativeMove) * (size_t) pool->lazy_count);
+        order_moves(root.board, root.player, ordered, pool->lazy_count, &hint, &g_move_catalog[0].move, NULL);
+        status = prove_root_depth(&root, depth, pool->lazy_count, parity_scores[depth & 1], spread,
+                                  ctx, &nodes, &best_index, &score);
+        if (status == 1) {
+            break;
+        }
+        if (status == 0) {
+            parity_scores[depth & 1] = score;
+            ctx_tt_store(ctx, root_key, depth, score, EXACT, &ordered[best_index]);
+        }
+    }
+    free(ordered);
+    root_mutex_lock(&pool->mutex);
+    pool->nodes += nodes;
+    root_mutex_unlock(&pool->mutex);
+}
+
 static void
 root_search_worker_loop(RootSearchWorker *worker)
 {
@@ -1611,10 +1808,20 @@ root_search_worker_loop(RootSearchWorker *worker)
         }
 
         tt_free(&ctx->tt);
-        ctx->tt_seed = &pool->tt_seed_snapshot;
         ctx->deadline_polls = 0;
         memset(ctx->killer_moves, 0, sizeof(ctx->killer_moves));
-        if (ready && tt_init_limited(&ctx->tt, 1024U, worker_tt_limit(pool->worker_count))) {
+        if (pool->lazy_mode) {
+            /* A helper that cannot start only costs speed; the main thread still answers. */
+            if (ready) {
+                ctx->tt_seed = NULL;
+                ctx->shared_tt = pool->shared_tt;
+                ctx->stop_signal = &pool->lazy_stop;
+                lazy_helper_search(pool, (int) (worker - pool->workers), ctx);
+                ctx->shared_tt = NULL;
+                ctx->stop_signal = NULL;
+            }
+        } else if (ready && tt_init_limited(&ctx->tt, 1024U, worker_tt_limit(pool->worker_count))) {
+            ctx->tt_seed = &pool->tt_seed_snapshot;
             drain_root_jobs(pool, ctx);
         } else {
             root_mutex_lock(&pool->mutex);
@@ -1806,6 +2013,11 @@ root_search_thread_pool_destroy(RootSearchThreadPool *pool)
     }
 
     tt_free(&pool->tt_seed_snapshot);
+    if (pool->shared_tt != NULL) {
+        shared_tt_free(pool->shared_tt);
+        free(pool->shared_tt);
+        pool->shared_tt = NULL;
+    }
 
     if (pool->sync_ready) {
         root_condition_destroy(&pool->work_available);
@@ -2174,7 +2386,7 @@ static int
 search_weighted_native_single_threaded_fast(
     const RootSearch *root, const double *weights, int requested_depth, double deadline_at,
     const NativeMove *legal_moves, int legal_count, int avoidance_applied,
-    SearchResultNative *out_result
+    SearchResultNative *out_result, struct SharedTT *shared_tt
 )
 {
     SearchContext *ctx = (SearchContext *) calloc(1, sizeof(SearchContext));
@@ -2200,6 +2412,7 @@ search_weighted_native_single_threaded_fast(
         goto cleanup;
     }
     ctx->fast_pruning = 1;
+    ctx->shared_tt = shared_tt;
 
     for (depth = 1; depth <= requested_depth; ++depth) {
         int best_index = -1;
@@ -2230,7 +2443,7 @@ search_weighted_native_single_threaded_fast(
         if (deadline_at >= 0.0 && depth < ITERATION_TIME_SLOTS) {
             iteration_seconds[depth] = monotonic_seconds() - iteration_start;
         }
-        if (!tt_store(&ctx->tt, root_key, depth, score, EXACT, &best_move)) {
+        if (!ctx_tt_store(ctx, root_key, depth, score, EXACT, &best_move)) {
             status = -1;
             goto cleanup;
         }
@@ -2278,7 +2491,7 @@ search_weighted_native_threaded(
     int status = 0;
     if (pool == NULL) {
         return search_weighted_native_single_threaded_fast(root, weights, requested_depth,
-            deadline_at, legal_moves, legal_count, avoidance_applied, out_result);
+            deadline_at, legal_moves, legal_count, avoidance_applied, out_result, NULL);
     }
 
     ctx = (SearchContext *) calloc(1, sizeof(SearchContext));
@@ -2388,7 +2601,7 @@ search_weighted_native_threaded(
         if (has_deadline && depth < ITERATION_TIME_SLOTS) {
             iteration_seconds[depth] = monotonic_seconds() - iteration_start;
         }
-        if (!tt_store(&ctx->tt, tt_key_for_state(root->board, root->player, TT_MODE_FULL,
+        if (!ctx_tt_store(ctx, tt_key_for_state(root->board, root->player, TT_MODE_FULL,
                                                    root->root_remaining_game_moves),
                       depth, score, EXACT, &best_move)) {
             status = -1;
@@ -2411,6 +2624,68 @@ cleanup:
     free_search_context(ctx);
     free(ctx);
     return status < 0 ? -1 : 0;
+}
+
+/* The main thread runs the normal iterative search on the shared table while every pool
+ * worker runs a helper search on the same root. Only the main thread's result is returned. */
+static int
+search_weighted_native_lazy(
+    const RootSearch *root, const double *weights, int requested_depth, double deadline_at,
+    int worker_count, const NativeMove *legal_moves, int legal_count, int avoidance_applied,
+    SearchResultNative *out_result
+)
+{
+    RootSearchThreadPool temporary;
+    RootSearchThreadPool *pool = acquire_root_search_pool(&temporary, worker_count);
+    uint64_t helper_nodes;
+    int status;
+
+    if (pool == NULL) {
+        return search_weighted_native_single_threaded_fast(root, weights, requested_depth,
+            deadline_at, legal_moves, legal_count, avoidance_applied, out_result, NULL);
+    }
+    if (pool->shared_tt == NULL) {
+        pool->shared_tt = (SharedTT *) calloc(1, sizeof(SharedTT));
+    }
+    if (pool->shared_tt == NULL || !shared_tt_begin(pool->shared_tt)) {
+        release_root_search_pool(pool);
+        return search_weighted_native_single_threaded_fast(root, weights, requested_depth,
+            deadline_at, legal_moves, legal_count, avoidance_applied, out_result, NULL);
+    }
+
+    pool->root = *root;
+    pool->requested_depth = requested_depth;
+    pool->deadline_at = deadline_at;
+    pool->weights = weights;
+    pool->lazy_moves = legal_moves;
+    pool->lazy_count = legal_count;
+    ++pool->search_id;
+    root_mutex_lock(&pool->mutex);
+    pool->lazy_mode = 1;
+    set_search_signal(&pool->lazy_stop, 0);
+    pool->status = 0;
+    pool->nodes = 0;
+    pool->finished_workers = 0;
+    ++pool->generation;
+    root_condition_broadcast(&pool->work_available);
+    root_mutex_unlock(&pool->mutex);
+
+    status = search_weighted_native_single_threaded_fast(root, weights, requested_depth,
+        deadline_at, legal_moves, legal_count, avoidance_applied, out_result, pool->shared_tt);
+
+    set_search_signal(&pool->lazy_stop, 1);
+    root_mutex_lock(&pool->mutex);
+    while (pool->finished_workers < pool->worker_count) {
+        root_condition_wait(&pool->work_finished, &pool->mutex);
+    }
+    helper_nodes = pool->nodes;
+    pool->lazy_mode = 0;
+    root_mutex_unlock(&pool->mutex);
+    if (status == 0) {
+        out_result->nodes += helper_nodes;
+    }
+    release_root_search_pool(pool);
+    return status;
 }
 #endif
 
@@ -2455,6 +2730,12 @@ search_weighted_native(
 #ifndef ABALONE_SINGLE_THREADED
             {
                 int worker_count = resolve_root_worker_count_with_cpu_count(legal_count, hardware_thread_count());
+                unsigned int features = g_search_features;
+                if (worker_count >= 2 && (features & SEARCH_LAZY_SMP) &&
+                        (has_deadline || (features & SEARCH_LAZY_ALWAYS))) {
+                    return search_weighted_native_lazy(&root, weights, requested_depth, deadline_at,
+                        worker_count, legal_moves, legal_count, avoidance_applied, out_result);
+                }
                 if (worker_count >= 2) {
                     return search_weighted_native_threaded(&root, weights, requested_depth, start_time,
                         deadline_at, worker_count, legal_moves, legal_count, avoidance_applied, out_result);
@@ -2462,7 +2743,7 @@ search_weighted_native(
             }
 #endif
             return search_weighted_native_single_threaded_fast(&root, weights, requested_depth,
-                deadline_at, legal_moves, legal_count, avoidance_applied, out_result);
+                deadline_at, legal_moves, legal_count, avoidance_applied, out_result, NULL);
         }
     }
 
