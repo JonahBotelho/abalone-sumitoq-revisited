@@ -64,6 +64,9 @@ extern uint64_t g_shift_sources[DIR_COUNT][2];
 extern uint64_t g_adj_masks[CELL_COUNT];
 extern uint8_t g_edge_risk[CELL_COUNT];
 extern uint8_t g_edge_pressure[CELL_COUNT];
+#define LMR_DEPTHS 32
+#define LMR_MOVES 64
+extern int8_t g_lmr_reductions[LMR_DEPTHS][LMR_MOVES];
 extern uint64_t g_zobrist[CELL_COUNT][3];
 extern uint64_t g_side_zobrist[3];
 extern uint32_t g_cell_features[CELL_COUNT];
@@ -256,8 +259,14 @@ void set_native_root_threads_override(int count);
 /* Selective search features, used only by the fast search paths. */
 #define SEARCH_NULL_MOVE 1U
 #define SEARCH_LMR 2U
-/* Both won equal-time matches against the plain search: about +190 Elo together. */
-#define SEARCH_DEFAULT_FEATURES (SEARCH_NULL_MOVE | SEARCH_LMR)
+#define SEARCH_RFP 4U
+#define SEARCH_FUTILITY 8U
+#define SEARCH_LMP 16U
+#define SEARCH_LMR_LOG 32U
+/* Null move and LMR won about +190 Elo over the plain search at equal time. The frontier
+ * pruning and log LMR set added about +70 more over 120 games and reaches about a ply deeper. */
+#define SEARCH_DEFAULT_FEATURES \
+    (SEARCH_NULL_MOVE | SEARCH_LMR | SEARCH_RFP | SEARCH_FUTILITY | SEARCH_LMP | SEARCH_LMR_LOG)
 void set_search_features(unsigned int features);
 unsigned int get_search_features(void);
 

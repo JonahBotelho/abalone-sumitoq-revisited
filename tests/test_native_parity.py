@@ -94,7 +94,7 @@ EXPECTED_EVALUATIONS = {
 EXPECTED_SEARCHES = {
     ("standard", BLACK, "baseline-balanced", 2): {
         "move": "3:a1d4",
-        "score": -535.0,
+        "score": -420.0,
         "completed_depth": 2,
         "decision_source": "search",
     },

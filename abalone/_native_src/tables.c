@@ -28,6 +28,7 @@ uint64_t g_shift_sources[DIR_COUNT][2];
 uint64_t g_adj_masks[CELL_COUNT];
 uint8_t g_edge_risk[CELL_COUNT];
 uint8_t g_edge_pressure[CELL_COUNT];
+int8_t g_lmr_reductions[LMR_DEPTHS][LMR_MOVES];
 uint64_t g_zobrist[CELL_COUNT][3];
 uint64_t g_side_zobrist[3];
 uint32_t g_cell_features[CELL_COUNT];
@@ -216,6 +217,14 @@ init_tables_impl(void)
     }
     g_side_zobrist[BLACK] = next_splitmix64(&seed);
     g_side_zobrist[WHITE] = next_splitmix64(&seed);
+
+    /* No entry sits within 1e-3 of a rounding edge, so native and Wasm libm agree. */
+    for (board_row = 1; board_row < LMR_DEPTHS; ++board_row) {
+        for (board_col = 1; board_col < LMR_MOVES; ++board_col) {
+            g_lmr_reductions[board_row][board_col] =
+                (int8_t) (0.5 + log((double) board_row) * log((double) board_col) / 2.25);
+        }
+    }
 
     init_move_catalog();
 #ifdef _WIN32
