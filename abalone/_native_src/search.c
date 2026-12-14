@@ -81,6 +81,11 @@ struct RootSearchThreadPool {
     double deadline_at;
     const double *weights;
     TTTable tt_seed_snapshot;
+    /* Every job starts from this state and probes against this fixed incumbent, so a move's
+     * result does not depend on which worker ran it or what that worker searched before. */
+    int16_t history_seed[3][MOVE_CATALOG_CAPACITY];
+    int start_index;
+    double start_score;
     int worker_count;
     RootSearchWorker *workers;
     /* Lazy SMP state: helpers search the whole root until lazy_stop is raised. */
@@ -1694,9 +1699,11 @@ worker_tt_limit(int worker_count)
     return limit;
 }
 
-/* Workers share exact incumbents and keep their recursive search state private. */
+/* Selective search makes a move's value depend on its window, table, history and killers.
+ * Untimed searches must repeat exactly, so with isolate set each job resets that state to the
+ * generation's seed and every probe uses the incumbent fixed when the generation began. */
 static void
-drain_root_jobs(RootSearchThreadPool *pool, SearchContext *ctx)
+drain_root_jobs(RootSearchThreadPool *pool, SearchContext *ctx, int isolate)
 {
     for (;;) {
         int job;
@@ -1712,15 +1719,23 @@ drain_root_jobs(RootSearchThreadPool *pool, SearchContext *ctx)
             break;
         }
         job = pool->next_job_index++;
-        cutoff = root_cutoff(&pool->root, job, pool->best_index, pool->best_score);
         root_mutex_unlock(&pool->mutex);
 
+        if (isolate) {
+            tt_free(&ctx->tt);
+            if (!tt_init_limited(&ctx->tt, 1024U, worker_tt_limit(pool->worker_count))) {
+                root_mutex_lock(&pool->mutex);
+                pool->status = -1;
+                root_mutex_unlock(&pool->mutex);
+                break;
+            }
+            memcpy(ctx->history, pool->history_seed, sizeof(ctx->history));
+            memset(ctx->killer_moves, 0, sizeof(ctx->killer_moves));
+        }
+        cutoff = root_cutoff(&pool->root, job, pool->start_index, pool->start_score);
         status = evaluate_ordered_root_move(&pool->root, job, pool->depth, cutoff, nextafter(cutoff, INFINITY),
             ctx, &nodes, &value, &flag);
         if (status == 0 && flag == LOWERBOUND) {
-            root_mutex_lock(&pool->mutex);
-            cutoff = root_cutoff(&pool->root, job, pool->best_index, pool->best_score);
-            root_mutex_unlock(&pool->mutex);
             status = evaluate_ordered_root_move(&pool->root, job, pool->depth, cutoff, INFINITY,
                 ctx, &nodes, &value, &flag);
         }
@@ -1846,9 +1861,9 @@ root_search_worker_loop(RootSearchWorker *worker)
                 ctx->shared_tt = NULL;
                 ctx->stop_signal = NULL;
             }
-        } else if (ready && tt_init_limited(&ctx->tt, 1024U, worker_tt_limit(pool->worker_count))) {
+        } else if (ready) {
             ctx->tt_seed = &pool->tt_seed_snapshot;
-            drain_root_jobs(pool, ctx);
+            drain_root_jobs(pool, ctx, 1);
         } else {
             root_mutex_lock(&pool->mutex);
             pool->status = -1;
@@ -1867,13 +1882,16 @@ root_search_worker_loop(RootSearchWorker *worker)
 static int
 root_search_thread_pool_begin(
     RootSearchThreadPool *pool, int depth, int start_index, int end_index,
-    double score, int best_index, const TTTable *tt_seed
+    double score, int best_index, const SearchContext *seed
 )
 {
     tt_free(&pool->tt_seed_snapshot);
-    if (!tt_clone(&pool->tt_seed_snapshot, tt_seed)) {
+    if (!tt_clone(&pool->tt_seed_snapshot, &seed->tt)) {
         return 0;
     }
+    memcpy(pool->history_seed, seed->history, sizeof(pool->history_seed));
+    pool->start_index = best_index;
+    pool->start_score = score;
 
     root_mutex_lock(&pool->mutex);
     pool->depth = depth;
@@ -2568,7 +2586,7 @@ search_weighted_native_threaded(
         if (speculative) {
             double step = 1.25 * (guess - earlier_scores[parity]);
             double threshold = guess + fmax(-spread, fmin(spread, step));
-            if (!root_search_thread_pool_begin(pool, depth, 0, legal_count, threshold, -1, &ctx->tt)) {
+            if (!root_search_thread_pool_begin(pool, depth, 0, legal_count, threshold, -1, ctx)) {
                 status = -1;
                 break;
             }
@@ -2586,7 +2604,7 @@ search_weighted_native_threaded(
                     best_score = intermediate_score;
                     completed_depth = intermediate_depth;
                     ctx->tt_seed = &pool->tt_seed_snapshot;
-                    drain_root_jobs(pool, ctx);
+                    drain_root_jobs(pool, ctx, 0);
                     ctx->tt_seed = NULL;
                 }
             }
@@ -2606,7 +2624,7 @@ search_weighted_native_threaded(
             } else {
                 status = prove_first_root_move(root, depth, guess, spread, ctx, &total_nodes, &score);
                 if (status == 0) {
-                    if (!root_search_thread_pool_begin(pool, depth, 1, legal_count, score, 0, &ctx->tt)) {
+                    if (!root_search_thread_pool_begin(pool, depth, 1, legal_count, score, 0, ctx)) {
                         status = -1;
                     } else {
                         status = root_search_thread_pool_finish(pool, &best_index, &score, &total_nodes);

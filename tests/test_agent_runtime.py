@@ -489,6 +489,40 @@ class AgentRuntimeTests(unittest.TestCase):
         self.assertLess(pruned.nodes, full.nodes)
         self.assertTrue(board.is_legal_move(pruned.move, BLACK))
 
+    def test_untimed_threaded_search_repeats_across_worker_counts(self):
+        # Selective search makes a root move's value depend on its window and worker state,
+        # so untimed root splitting must give every move the same start whoever runs it.
+        import random
+
+        positions = []
+        for layout, agent_id in (("standard", "tournament-standard"), ("belgian_daisy", "tournament-belgian-1"),
+                                 ("german_daisy", "tournament-german-1")):
+            for seed in range(3):
+                rng = random.Random(seed)
+                board = Board()
+                board.setup_layout(layout)
+                player = BLACK
+                for _ in range(12 + 4 * seed):
+                    board.apply_move(rng.choice(generate_legal_moves(board, player)), player)
+                    player = WHITE if player == BLACK else BLACK
+                positions.append((board, player, get_agent(agent_id)))
+
+        def run_all(workers):
+            with mock.patch.dict(os.environ, {"ABALONE_NATIVE_ROOT_THREADS": str(workers)}, clear=False):
+                return [
+                    (result.move.to_notation(), result.score)
+                    for result in (
+                        choose_move_with_info(board.copy(), player, agent=agent,
+                                              config=AgentConfig(depth=6, is_opening_turn=False))
+                        for board, player, agent in positions
+                    )
+                ]
+
+        expected = run_all(2)
+        for workers in (3, 4, 2):
+            with self.subTest(workers=workers):
+                self.assertEqual(run_all(workers), expected)
+
     def test_threaded_native_search_matches_serial_native_reference(self):
         # The serial reference is plain alpha-beta, so compare without null-move and LMR.
         native_ext = native.require_available()
