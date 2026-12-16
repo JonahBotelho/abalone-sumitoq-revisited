@@ -5,11 +5,13 @@ Only this offline experiment requires NumPy and SciPy. It never edits the regist
 
 import argparse
 from concurrent.futures import ProcessPoolExecutor
+import hashlib
 import json
 import math
 import os
 from pathlib import Path
 import random
+from statistics import median
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,7 +24,7 @@ from abalone.eval.runner import ROOT_THREADS_ENV, run_game_session
 from abalone.game.board import BLACK, WHITE, Board, pos_to_str
 from abalone.game.config import GameConfig, MODE_AVA, MODE_HVA, VALID_LAYOUTS
 from abalone.game.session import GameSession
-from abalone.native import evaluate_weighted, generate_legal_moves, preflight_or_exit
+from abalone.native import evaluate_weighted, generate_legal_moves, preflight_or_exit, require_available
 
 # Evaluate the engine itself, including features that have overlapping effects.
 UNIT_WEIGHTS = [tuple(float(i == j) for i in FEATURE_ORDER) for j in FEATURE_ORDER]
@@ -30,6 +32,20 @@ UNIT_WEIGHTS = [tuple(float(i == j) for i in FEATURE_ORDER) for j in FEATURE_ORD
 
 def samples(job):
     args, layout, seed, anchor = job
+    path = None
+    if args.sample_dir:
+        agent = get_agent(args.agent)
+        path = args.sample_dir / f"{layout}-{seed}.json"
+        settings = dict(version=1, engine=args.engine_hash, layout=layout, seed=seed,
+                        agent=args.agent, weights=anchor, features=list(FEATURE_ORDER),
+                        tie_break=agent.tie_break, quiescence=agent.max_quiescence_depth,
+                        depth=args.depth, seconds=args.move_time_s, workers=args.workers, max_moves=args.max_moves)
+        if path.exists():
+            cached = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(cached, dict) or cached.get("settings") != settings:
+                raise ValueError(f"Training settings differ in {path}. Choose another --sample-dir.")
+            return cached["rows"], cached["depths"], True
+
     game = run_game_session(
         args.agent, args.agent, args.depth, layout, args.move_time_s, args.max_moves, seed,
         agent_weight_overrides={args.agent: anchor},
@@ -37,6 +53,7 @@ def samples(job):
     scores = [entry["search"]["score"] * (1 if entry["player"] == BLACK else -1)
               for entry in game.move_history]
     rows = []
+    depths = []
     # Average successive scores to reduce the side-to-move effect. Exclude
     # random openings, positions close to adjudication and forced wins.
     for ply in range(3, len(scores) - 10):
@@ -46,25 +63,33 @@ def samples(job):
             continue
         board = game.move_history[ply]["snapshot"]
         features = [evaluate_weighted(board, BLACK, unit) for unit in UNIT_WEIGHTS]
-        rows.append((features, (left + right) / 2))
-    return rows
+        rows.append([features, (left + right) / 2])
+        depths.append(game.move_history[ply]["search"]["completed_depth"])
+    if path is not None:
+        # A finished game survives interruptions even while other workers are still playing.
+        temp = path.with_suffix(f".{os.getpid()}.tmp")
+        payload = dict(settings=settings, rows=rows, depths=depths)
+        temp.write_text(json.dumps(payload, allow_nan=False), encoding="utf-8")
+        temp.replace(path)
+    return rows, depths, False
 
 
-def fit(rows, anchor, mix):
+def fit(rows, anchor, mix, reference=None):
     import numpy as np
     from scipy.optimize import least_squares
 
     features, targets = map(np.asarray, zip(*rows))
     baseline = np.array([anchor[key] for key in FEATURE_ORDER])
+    prior = np.array([(reference or anchor)[key] for key in FEATURE_ORDER])
     # Regularize in units appropriate to each feature's scale.
     scales = np.array([15000, 250, 180, 170, 220, 170, 200, 60, 120])
 
     def residual(delta):
-        error = features @ (baseline + delta * scales) - targets
+        error = features @ (prior + delta * scales) - targets
         return np.r_[error / 5000, 2 * delta]
 
     result = least_squares(residual, np.zeros_like(scales, dtype=float), loss="soft_l1", f_scale=1.5)
-    fitted = baseline + result.x * scales
+    fitted = prior + result.x * scales
     if not result.success or fitted[0] <= 0:
         raise RuntimeError("No usable fit. Supply more games or change the anchor.")
     # Keep the material unit fixed so search margins remain comparable.
@@ -113,10 +138,22 @@ def validate(job):
     return "win" if margin > 0 else "loss" if margin < 0 else "draw"
 
 
+def read_weights(path):
+    weights = json.loads(path.read_text(encoding="utf-8-sig"))
+    if (not isinstance(weights, dict) or set(weights) != set(FEATURE_ORDER)
+            or any(type(v) not in (float, int) or not math.isfinite(v) for v in weights.values())
+            or weights["marble"] <= 0):
+        raise ValueError("Supply nine finite feature weights with a positive marble value.")
+    return weights
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--agent", default="tournament-belgian-3")
     parser.add_argument("--weights", type=Path, help="Optional starting weights as a JSON object")
+    parser.add_argument("--regularize-toward", type=Path, help="Prior for fitting (default starting weights)")
+    parser.add_argument("--sample-dir", type=Path,
+                        help="Save each training game and reuse matching samples on later runs")
     parser.add_argument("--depth", type=int, help="Depth cap for training and validation (default preset)")
     parser.add_argument("--move-time-s", type=int, default=0,
                         help="Seconds per move, or 0 for fixed depth. Set a time limit for deep searches.")
@@ -147,16 +184,14 @@ def main():
         parser.error("Install NumPy and SciPy for this offline fit.")
     preflight_or_exit()
     os.environ[ROOT_THREADS_ENV] = str(args.workers)
-    anchor = get_agent_weights(args.agent)
-    if args.weights:
-        try:
-            anchor = json.loads(args.weights.read_text(encoding="utf-8-sig"))
-        except (OSError, ValueError) as exc:
-            parser.error(str(exc))
-        if (not isinstance(anchor, dict) or set(anchor) != set(FEATURE_ORDER)
-                or any(type(v) not in (float, int) or not math.isfinite(v) for v in anchor.values())
-                or anchor["marble"] <= 0):
-            parser.error("Supply nine finite feature weights with a positive marble value.")
+    try:
+        anchor = read_weights(args.weights) if args.weights else get_agent_weights(args.agent)
+        reference = read_weights(args.regularize_toward) if args.regularize_toward else anchor
+        if args.sample_dir:
+            args.sample_dir.mkdir(parents=True, exist_ok=True)
+            args.engine_hash = hashlib.sha256(Path(require_available().__file__).read_bytes()).hexdigest()
+    except (OSError, ValueError, OverflowError) as exc:
+        parser.error(str(exc))
     training = range(args.seed, args.seed + args.games_per_layout)
     try:
         validation = {layout: held_out_openings(layout, training, args.validation_pairs, args.validation_seed)
@@ -166,12 +201,15 @@ def main():
     jobs = [(args, layout, seed, anchor) for layout in validation for seed in training]
     with ProcessPoolExecutor(max_workers=args.jobs) as pool:
         rows = []
-        for i, game in enumerate(pool.map(samples, jobs), 1):
+        depths = []
+        for i, (game, completed, cached) in enumerate(pool.map(samples, jobs), 1):
             rows.extend(game)
-            print(f"Training game {i}/{len(jobs)}", file=sys.stderr, flush=True)
+            depths.extend(completed)
+            suffix = " (cached)" if cached else ""
+            print(f"Training game {i}/{len(jobs)}{suffix}", file=sys.stderr, flush=True)
         if not rows:
             parser.error("No nonterminal positions to fit.")
-        candidate = fit(rows, anchor, args.mix)
+        candidate = fit(rows, anchor, args.mix, reference)
         results = {}
         for layout, openings in validation.items():
             matches = [(args, layout, move, anchor, candidate, side) for move in openings for side in (BLACK, WHITE)]
@@ -180,6 +218,8 @@ def main():
             print(layout, results[layout], file=sys.stderr, flush=True)
     print(json.dumps({"agent": args.agent, "depth": args.depth, "move_time_s": args.move_time_s,
                       "workers": args.workers, "samples": len(rows), "anchor": anchor,
+                      "sample_depth": {"min": min(depths), "median": median(depths), "max": max(depths)},
+                      "regularize_toward": reference, "mix": args.mix,
                       "candidate": candidate, "validation": results}, indent=2, allow_nan=False))
 
 

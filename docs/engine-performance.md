@@ -30,7 +30,7 @@ In a one-thread comparison with the same weights and a three-second budget, swit
 The nine existing features already include edge exposure, adjacent friendly marbles, the size of the largest connected group and supported marbles. Both fits used these features directly from the engine. This avoids adding work to every leaf.
 
 1. Thirty depth-11 games produced 2,010 samples across all three layouts. The fit targets the average of two consecutive search scores from Black's perspective. A robust loss and regularization limit the effect of outliers. After normalizing the material value, the first update blended in 25% of the change.
-2. A timed search experiment provided 10,215 further samples from 154 games using the first update. The sampled turns had a median completed depth of 13 and a range of 8–20. The second fit used the original weights for regularization and blended 40% of the normalized fit into the first update. The material value stayed fixed at 42,225.031 throughout.
+2. The first 154 games of a timed search comparison provided 10,215 further samples. The engines used the first update with different search settings, a depth cap of 25 and 200 ms per move. There were 56 Standard, 50 Belgian Daisy and 48 German Daisy games. The sampled turns had a median completed depth of 13 and a range of 8–20. The second fit used the original weights for regularization and blended 40% of the normalized fit into the first update. The material value stayed fixed at 42,225.031 throughout.
 
 | Feature | Original | First update | Second update |
 | --- | ---: | ---: | ---: |
@@ -75,10 +75,10 @@ Standard was close on captures. The clearest improvement there was time. The eva
 See [benchmarking and tuning](benchmarking-and-tuning.md#testing-a-search-change-on-all-three-layouts) for cross-build timing, matches and the first fit. To collect fresh examples with a deeper clocked search, try
 
 ```bash
-python scripts/fit_selfplay.py --agent tournament-belgian-3 --depth 25 --move-time-s 5 --workers 11 --jobs 1 --games-per-layout 10 --validation-pairs 8
+python scripts/fit_selfplay.py --agent tournament-belgian-3 --depth 25 --move-time-s 5 --workers 11 --jobs 1 --games-per-layout 10 --validation-pairs 8 --sample-dir build/training
 ```
 
-This is an offline experiment that can take several hours. The script prints a candidate without changing the game. Timed training varies with hardware and scheduling. Use one worker and zero seconds for a repeatable fixed-depth experiment at a lower depth.
+This is an offline experiment that can take several hours. The script saves each completed training game for reuse and prints a candidate without changing the game. Timed training varies with hardware and scheduling. Use one worker and zero seconds for a repeatable fixed-depth experiment at a lower depth.
 
 ## Opening book
 

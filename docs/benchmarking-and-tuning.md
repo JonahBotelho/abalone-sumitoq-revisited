@@ -201,3 +201,7 @@ python scripts/fit_selfplay.py --agent tournament-belgian-3 --weights tests/fixt
 ```
 
 The script holds the material value fixed, fits the other features to successive search scores and blends in a quarter of the change. It prints the candidate and validation results without changing any registered agent. Check the candidate in timed games as well before adopting it.
+
+For long experiments, add `--sample-dir build/training`. Each worker saves features, score targets and completed depths after a game finishes. Repeat the command to resume or try `--mix 0.4` to reuse the games for a different blend. Validation games run again from both sides. The script checks the native binary, agent, weights, board, opening seed, feature order, depth and clock settings before loading a game. Use a fresh directory after rebuilding or changing the search.
+
+By default the fit penalizes departures from the weights used during training. To use a different starting point for this penalty, pass `--regularize-toward tests/fixtures/tournament-belgian-3-baseline.json`. The script still blends the fitted vector into the training agent's weights. This is how the second update kept the original weights as a reference.
