@@ -4,7 +4,7 @@ from abalone import native
 import abalone.ai.minimax as minimax
 from abalone.ai.agent import choose_move_with_info
 from abalone.ai.types import AgentConfig
-from abalone.game.board import BLACK, Board
+from abalone.game.board import BLACK, WHITE, Board
 from abalone.ai.registry import get_agent
 from abalone.native import generate_legal_moves
 
@@ -53,6 +53,32 @@ class TerminalSearchTests(unittest.TestCase):
         self.assertIn(result.move.to_notation(), {"2:g7i9", "3:f6i9"})
         self.assertEqual(result.score, minimax.TERMINAL_SCORE)
         self.assertEqual(result.completed_depth, 1)
+
+    def test_winning_move_tie_breaks_and_candidates_with_no_clock_left(self):
+        agent = get_agent("tournament-belgian-3")
+        for player in (BLACK, WHITE):
+            board = Board.from_compact_token(self.BOARD_TOKEN)
+            if player == WHITE:
+                for pos, side in board.cells.items():
+                    if side:
+                        board.cells[pos] = BLACK if side == WHITE else WHITE
+            for policy, best in (("first", "3:f6i9"), ("lexicographic", "2:g7i9")):
+                for limit in (0, 1, 5):
+                    with self.subTest(player=player, policy=policy, limit=limit):
+                        config = AgentConfig(
+                            depth=25, time_budget_ms=0, tie_break=policy, root_candidate_limit=limit,
+                            analysis_evaluator_id=agent.id, board_token_before=board.to_compact_token(),
+                        )
+                        result = choose_move_with_info(board, player, agent=agent, config=config)
+                        self.assertEqual(result.move.to_notation(), best)
+                        self.assertEqual(result.score, minimax.TERMINAL_SCORE)
+                        self.assertEqual((result.completed_depth, result.nodes, result.timed_out), (1, 0, False))
+                        self.assertEqual(result.board_token_before, board.to_compact_token())
+                        self.assertEqual(result.analysis_evaluator_id, agent.id)
+                        self.assertEqual(result.root_candidates, [
+                            {"notation": move, "score": minimax.TERMINAL_SCORE, "depth": 1}
+                            for move in ("2:g7i9", "3:f6i9")[:limit]
+                        ] or None)
 
 
 if __name__ == "__main__":

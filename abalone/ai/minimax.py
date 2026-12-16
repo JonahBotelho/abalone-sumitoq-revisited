@@ -4,8 +4,7 @@ from dataclasses import dataclass
 import time
 from typing import Dict, List, Optional
 
-from ..game.board import BLACK, WHITE, Board, Move
-from ..native import generate_legal_moves
+from ..game.board import Board, Move
 from ..native import search_weighted as native_search_weighted
 from .defaults import DEFAULT_AGENT
 from .heuristics import FEATURE_ORDER
@@ -102,78 +101,6 @@ def _normalize_root_candidates(raw_candidates, limit: int):
     )[:limit]
 
 
-def _opponent(player: int) -> int:
-    """Return the opposing color constant."""
-    return WHITE if player == BLACK else BLACK
-
-
-def _prefer_by_tie_break(tie_break: str, candidate: Move, incumbent: Optional[Move]) -> bool:
-    """Resolve equal-valued moves using the configured deterministic tie-break."""
-    if incumbent is None:
-        return True
-    if tie_break == "lexicographic":
-        return candidate.ordering_key < incumbent.ordering_key
-    return False
-
-
-def _immediate_terminal_root_result(
-    board: Board,
-    player: int,
-    resolved_agent: AgentDefinition,
-    resolved_config,
-) -> Optional[SearchResult]:
-    """Short-circuit when a legal root move wins the game immediately."""
-    opponent = _opponent(player)
-    if board.score[player] < 5 and board.marble_count(opponent) > 9:
-        return None
-
-    start = time.perf_counter()
-    winning_moves: List[Move] = []
-    for move in generate_legal_moves(board, player):
-        child = board.copy()
-        child.apply_move(move, player)
-        if child.score[player] >= 6 or child.marble_count(opponent) <= 8:
-            winning_moves.append(move)
-
-    if not winning_moves:
-        return None
-
-    best_move = winning_moves[0]
-    for move in winning_moves[1:]:
-        if _prefer_by_tie_break(resolved_config.tie_break, move, best_move):
-            best_move = move
-
-    root_candidates = None
-    if resolved_config.root_candidate_limit > 0:
-        root_candidates = [
-            {
-                "notation": move.to_notation(),
-                "score": TERMINAL_SCORE,
-                "depth": 1,
-            }
-            for move in sorted(winning_moves, key=lambda move: move.ordering_key)[
-                : resolved_config.root_candidate_limit
-            ]
-        ]
-
-    return SearchResult(
-        move=best_move,
-        score=TERMINAL_SCORE,
-        nodes=0,
-        elapsed_ms=(time.perf_counter() - start) * 1000.0,
-        depth=resolved_config.depth,
-        completed_depth=1,
-        decision_source="search",
-        timed_out=False,
-        time_budget_ms=resolved_config.time_budget_ms,
-        agent_id=resolved_agent.id,
-        agent_label=resolved_agent.label,
-        root_candidates=root_candidates,
-        analysis_evaluator_id=resolved_config.analysis_evaluator_id,
-        board_token_before=resolved_config.board_token_before,
-    )
-
-
 def search_best_move(
     board: Board,
     player: int,
@@ -183,9 +110,6 @@ def search_best_move(
     """Return best move and diagnostics for `player`."""
     resolved_agent = agent or DEFAULT_AGENT
     resolved_config = resolve_agent_config(resolved_agent, config)
-    immediate_terminal_result = _immediate_terminal_root_result(board, player, resolved_agent, resolved_config)
-    if immediate_terminal_result is not None:
-        return immediate_terminal_result
     agent_weights = getattr(resolved_agent.evaluator, "weights", None)
     if not agent_weights:
         raise ValueError(f"AI agent '{resolved_agent.id}' evaluator must expose heuristic weights for native search.")
@@ -213,6 +137,7 @@ def _search_best_move_native(
         tie_break=resolved_config.tie_break,
         avoid_move=resolved_config.avoid_move,
         root_candidate_limit=resolved_config.root_candidate_limit,
+        check_immediate_win=True,
     )
     elapsed_ms = (time.perf_counter() - native_start) * 1000.0
 

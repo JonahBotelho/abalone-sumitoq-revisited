@@ -276,6 +276,7 @@ py_search_weighted_impl(PyObject *self, PyObject *args, int force_serial)
     PyObject *tie_break_obj;
     PyObject *avoid_move_obj;
     int root_candidate_limit;
+    int check_immediate_win = 0;
     BoardState board;
     double weights[FEATURE_COUNT];
     NativeMove avoid_move;
@@ -302,7 +303,7 @@ py_search_weighted_impl(PyObject *self, PyObject *args, int force_serial)
 
     if (!PyArg_ParseTuple(
             args,
-            "y*iiiOiiOOOOi",
+            "y*iiiOiiOOOOi|p",
             &cells_buffer,
             &black_score,
             &white_score,
@@ -314,7 +315,13 @@ py_search_weighted_impl(PyObject *self, PyObject *args, int force_serial)
             &remaining_game_moves_obj,
             &tie_break_obj,
             &avoid_move_obj,
-            &root_candidate_limit)) {
+            &root_candidate_limit,
+            &check_immediate_win)) {
+        return NULL;
+    }
+    if (player != BLACK && player != WHITE) {
+        PyBuffer_Release(&cells_buffer);
+        PyErr_SetString(PyExc_ValueError, "invalid player");
         return NULL;
     }
     if (cells_buffer.len != CELL_COUNT) {
@@ -368,37 +375,14 @@ py_search_weighted_impl(PyObject *self, PyObject *args, int force_serial)
 
     memset(&result, 0, sizeof(result));
     Py_BEGIN_ALLOW_THREADS
-    if (force_serial) {
-        status = search_weighted_native_serial_for_testing(
-            &board,
-            player,
-            weights,
-            depth,
-            max_quiescence_depth,
-            has_deadline,
-            time_budget_ms,
-            has_remaining_game_moves,
-            remaining_game_moves,
-            tie_break_lexicographic,
-            &avoid_move,
-            root_candidate_limit,
-            &result
-        );
+    if (check_immediate_win && find_immediate_terminal_win_native(
+            &board, player, tie_break_lexicographic, root_candidate_limit, &result)) {
+        status = 0;
     } else {
-        status = search_weighted_native(
-            &board,
-            player,
-            weights,
-            depth,
-            max_quiescence_depth,
-            has_deadline,
-            time_budget_ms,
-            has_remaining_game_moves,
-            remaining_game_moves,
-            tie_break_lexicographic,
-            &avoid_move,
-            root_candidate_limit,
-            &result
+        status = (force_serial ? search_weighted_native_serial_for_testing : search_weighted_native)(
+            &board, player, weights, depth, max_quiescence_depth, has_deadline, time_budget_ms,
+            has_remaining_game_moves, remaining_game_moves, tie_break_lexicographic,
+            &avoid_move, root_candidate_limit, &result
         );
     }
     Py_END_ALLOW_THREADS

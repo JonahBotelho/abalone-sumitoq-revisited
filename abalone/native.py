@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 from typing import Iterable, Optional
+
+from .game.board import BLACK, WHITE, DIRECTION_INDEX, DIRECTIONS, ORDERED_VALID_POSITIONS, POSITION_INDEX, Move
 
 try:
     from . import _native as _native_ext
@@ -40,61 +43,36 @@ def preflight_or_exit(build_command: Optional[str] = None) -> None:
     raise SystemExit(missing_extension_message(build_command))
 
 
-def _board_api():
-    from .game.board import (
-        BLACK,
-        DIRECTION_INDEX,
-        DIRECTIONS,
-        Move,
-        ORDERED_VALID_POSITIONS,
-        POSITION_INDEX,
-        WHITE,
-    )
-
-    return {
-        "BLACK": BLACK,
-        "DIRECTION_INDEX": DIRECTION_INDEX,
-        "DIRECTIONS": DIRECTIONS,
-        "Move": Move,
-        "ORDERED_VALID_POSITIONS": ORDERED_VALID_POSITIONS,
-        "POSITION_INDEX": POSITION_INDEX,
-        "WHITE": WHITE,
-    }
-
-
 def _encode_board_cells(board) -> bytes:
-    api = _board_api()
-    ordered_valid_positions = api["ORDERED_VALID_POSITIONS"]
-    return bytes(int(board.cells[pos]) for pos in ordered_valid_positions)
+    return bytes(map(board.cells.__getitem__, ORDERED_VALID_POSITIONS))
 
 
-def _decode_move(payload) -> Optional[object]:
-    api = _board_api()
+@lru_cache(maxsize=4096)
+def _canonical_move(marble_indexes: tuple, direction_index: int) -> Move:
+    """A move's immutable geometry is shared by every board on which it occurs."""
+    marbles = tuple(ORDERED_VALID_POSITIONS[index] for index in marble_indexes)
+    return Move.from_canonical(marbles, DIRECTIONS[direction_index])
+
+
+def _decode_move(payload) -> Optional[Move]:
     if payload is None:
         return None
     marble_indexes, direction_index = payload
-    ordered_valid_positions = api["ORDERED_VALID_POSITIONS"]
-    move_type = api["Move"]
-    directions = api["DIRECTIONS"]
-    marbles = tuple(ordered_valid_positions[int(index)] for index in marble_indexes)
-    return move_type.from_canonical(marbles, directions[int(direction_index)])
+    return _canonical_move(tuple(marble_indexes), direction_index)
 
 
 def _encode_move(move: Optional[object]):
-    api = _board_api()
     if move is None:
         return None
-    position_index = api["POSITION_INDEX"]
-    direction_index = api["DIRECTION_INDEX"]
-    marble_indexes = tuple(position_index[pos] for pos in move.marbles)
-    return marble_indexes, direction_index[move.direction]
+    marble_indexes = tuple(POSITION_INDEX[pos] for pos in move.marbles)
+    return marble_indexes, DIRECTION_INDEX[move.direction]
 
 
 def generate_legal_moves(board, player: int):
     """Return native-generated legal moves."""
     native_ext = require_available()
     return [
-        _decode_move(payload)
+        _canonical_move(*payload)
         for payload in native_ext.generate_legal_moves(_encode_board_cells(board), int(player))
     ]
 
@@ -102,12 +80,11 @@ def generate_legal_moves(board, player: int):
 def evaluate_weighted(board, player: int, ordered_weights: Iterable[float]):
     """Return a native weighted evaluation."""
     native_ext = require_available()
-    api = _board_api()
     return float(
         native_ext.evaluate_weighted(
             _encode_board_cells(board),
-            int(board.score[api["BLACK"]]),
-            int(board.score[api["WHITE"]]),
+            int(board.score[BLACK]),
+            int(board.score[WHITE]),
             int(player),
             tuple(float(weight) for weight in ordered_weights),
         )
@@ -127,16 +104,16 @@ def _search_weighted_via(
     tie_break: str,
     avoid_move: Optional[object],
     root_candidate_limit: int,
+    check_immediate_win: bool,
 ):
     """Run a named native weighted-search entrypoint and normalize its payload."""
     native_ext = require_available()
-    api = _board_api()
     entrypoint = getattr(native_ext, entrypoint_name)
 
-    raw_result = entrypoint(
+    args = (
         _encode_board_cells(board),
-        int(board.score[api["BLACK"]]),
-        int(board.score[api["WHITE"]]),
+        int(board.score[BLACK]),
+        int(board.score[WHITE]),
         int(player),
         tuple(float(weight) for weight in ordered_weights),
         int(depth),
@@ -147,7 +124,10 @@ def _search_weighted_via(
         _encode_move(avoid_move),
         int(root_candidate_limit),
     )
-    result = dict(raw_result)
+    # Raw comparisons can load a baseline extension predating the optional flag.
+    if check_immediate_win:
+        args += (True,)
+    result = entrypoint(*args)
     result["move"] = _decode_move(result.get("move"))
     raw_candidates = result.get("root_candidates") or []
     result["root_candidates"] = [
@@ -173,6 +153,7 @@ def search_weighted(
     tie_break: str,
     avoid_move: Optional[object],
     root_candidate_limit: int,
+    check_immediate_win: bool = False,
 ):
     """Run the native weighted search."""
     return _search_weighted_via(
@@ -187,6 +168,7 @@ def search_weighted(
         tie_break=tie_break,
         avoid_move=avoid_move,
         root_candidate_limit=root_candidate_limit,
+        check_immediate_win=check_immediate_win,
     )
 
 
@@ -202,6 +184,7 @@ def _search_weighted_serial(
     tie_break: str,
     avoid_move: Optional[object],
     root_candidate_limit: int,
+    check_immediate_win: bool = False,
 ):
     """Run the internal serial native search reference path."""
     return _search_weighted_via(
@@ -216,4 +199,5 @@ def _search_weighted_serial(
         tie_break=tie_break,
         avoid_move=avoid_move,
         root_candidate_limit=root_candidate_limit,
+        check_immediate_win=check_immediate_win,
     )
