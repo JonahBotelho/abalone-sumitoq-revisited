@@ -143,7 +143,7 @@ _build_preset(
     id="kyle",
     label="Kyle",
     owner="Kyle",
-    default_depth=8,
+    default_depth=10,
     tie_break="lexicographic",
     max_quiescence_depth=9,
     weights={...},

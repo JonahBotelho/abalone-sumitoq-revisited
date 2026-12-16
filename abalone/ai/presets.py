@@ -1,7 +1,8 @@
 """Selectable AI presets and their heuristic weights.
 
-Depths sit two plies above the original presets: with null-move and LMR, depth d+2 takes
-about the time plain depth d did and won equal-time matches against it.
+Depths sit four plies above the original presets. Null-move and LMR made depth d+2 cost
+about what plain depth d did; the stronger LMR and IIR added two more, and depth 11 with them
+matched the old depth 9 (+21 Elo [-18, +61] over 180 fixed-depth games) at 1.3x its time.
 """
 
 from dataclasses import replace
@@ -36,7 +37,7 @@ _TOURNAMENT_GERMAN_3 = _build_preset(
     id="tournament-german-3",
     label="Tournament: German Daisy 3",
     owner="Tournament",
-    default_depth=9,
+    default_depth=11,
     tie_break="lexicographic",
     max_quiescence_depth=9,
     weights={
@@ -58,7 +59,7 @@ PRESET_AGENTS: List[AgentDefinition] = [
         id="kyle",
         label="Kyle",
         owner="Kyle",
-        default_depth=8,
+        default_depth=10,
         tie_break="lexicographic",
         max_quiescence_depth=9,
         weights={
@@ -77,7 +78,7 @@ PRESET_AGENTS: List[AgentDefinition] = [
         id="abdullah",
         label="Abdullah",
         owner="Abdullah",
-        default_depth=8,
+        default_depth=10,
         tie_break="lexicographic",
         max_quiescence_depth=0,
         weights={
@@ -96,7 +97,7 @@ PRESET_AGENTS: List[AgentDefinition] = [
         id="cole",
         label="Cole",
         owner="Cole",
-        default_depth=8,
+        default_depth=10,
         tie_break="lexicographic",
         max_quiescence_depth=0,
         weights={
@@ -115,7 +116,7 @@ PRESET_AGENTS: List[AgentDefinition] = [
         id="jonah",
         label="Jonah",
         owner="Jonah",
-        default_depth=8,
+        default_depth=10,
         tie_break="lexicographic",
         max_quiescence_depth=0,
         weights={
@@ -134,7 +135,7 @@ PRESET_AGENTS: List[AgentDefinition] = [
         id="tournament-standard",
         label="Tournament: Standard",
         owner="Tournament",
-        default_depth=9,
+        default_depth=11,
         tie_break="lexicographic",
         max_quiescence_depth=9,
         weights={
@@ -153,7 +154,7 @@ PRESET_AGENTS: List[AgentDefinition] = [
         id="tournament-belgian-1",
         label="Tournament: Belgian Daisy 1",
         owner="Tournament",
-        default_depth=9,
+        default_depth=11,
         tie_break="lexicographic",
         max_quiescence_depth=9,
         weights={
@@ -172,7 +173,7 @@ PRESET_AGENTS: List[AgentDefinition] = [
         id="tournament-belgian-2",
         label="Tournament: Belgian Daisy 2",
         owner="Tournament",
-        default_depth=9,
+        default_depth=11,
         tie_break="lexicographic",
         max_quiescence_depth=9,
         weights={
@@ -191,7 +192,7 @@ PRESET_AGENTS: List[AgentDefinition] = [
         id="tournament-belgian-3",
         label="Tournament: Belgian Daisy 3",
         owner="Tournament",
-        default_depth=9,
+        default_depth=11,
         tie_break="lexicographic",
         max_quiescence_depth=9,
         weights={
@@ -210,7 +211,7 @@ PRESET_AGENTS: List[AgentDefinition] = [
         id="tournament-german-1",
         label="Tournament: German Daisy 1",
         owner="Tournament",
-        default_depth=9,
+        default_depth=11,
         tie_break="lexicographic",
         max_quiescence_depth=9,
         weights={
@@ -229,7 +230,7 @@ PRESET_AGENTS: List[AgentDefinition] = [
         id="tournament-german-2",
         label="Tournament: German Daisy 2",
         owner="Tournament",
-        default_depth=9,
+        default_depth=11,
         tie_break="lexicographic",
         max_quiescence_depth=9,
         weights={
@@ -247,6 +248,6 @@ PRESET_AGENTS: List[AgentDefinition] = [
     _TOURNAMENT_GERMAN_3,
     replace(_TOURNAMENT_GERMAN_3, id="easy", label="Easy", default_depth=1),
     replace(_TOURNAMENT_GERMAN_3, id="medium", label="Medium", default_depth=3),
-    replace(_TOURNAMENT_GERMAN_3, id="hard", label="Hard", default_depth=7),
-    replace(_TOURNAMENT_GERMAN_3, id="master", label="Master", default_depth=9),
+    replace(_TOURNAMENT_GERMAN_3, id="hard", label="Hard", default_depth=9),
+    replace(_TOURNAMENT_GERMAN_3, id="master", label="Master", default_depth=11),
 ]

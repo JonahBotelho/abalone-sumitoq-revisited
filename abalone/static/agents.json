@@ -20,7 +20,7 @@
       ]
     },
     {
-      "default_depth": 8,
+      "default_depth": 10,
       "id": "kyle",
       "label": "Kyle",
       "max_quiescence_depth": 9,
@@ -39,7 +39,7 @@
       ]
     },
     {
-      "default_depth": 8,
+      "default_depth": 10,
       "id": "abdullah",
       "label": "Abdullah",
       "max_quiescence_depth": 0,
@@ -58,7 +58,7 @@
       ]
     },
     {
-      "default_depth": 8,
+      "default_depth": 10,
       "id": "cole",
       "label": "Cole",
       "max_quiescence_depth": 0,
@@ -77,7 +77,7 @@
       ]
     },
     {
-      "default_depth": 8,
+      "default_depth": 10,
       "id": "jonah",
       "label": "Jonah",
       "max_quiescence_depth": 0,
@@ -96,7 +96,7 @@
       ]
     },
     {
-      "default_depth": 9,
+      "default_depth": 11,
       "id": "tournament-standard",
       "label": "Tournament: Standard",
       "max_quiescence_depth": 9,
@@ -115,7 +115,7 @@
       ]
     },
     {
-      "default_depth": 9,
+      "default_depth": 11,
       "id": "tournament-belgian-1",
       "label": "Tournament: Belgian Daisy 1",
       "max_quiescence_depth": 9,
@@ -134,7 +134,7 @@
       ]
     },
     {
-      "default_depth": 9,
+      "default_depth": 11,
       "id": "tournament-belgian-2",
       "label": "Tournament: Belgian Daisy 2",
       "max_quiescence_depth": 9,
@@ -153,7 +153,7 @@
       ]
     },
     {
-      "default_depth": 9,
+      "default_depth": 11,
       "id": "tournament-belgian-3",
       "label": "Tournament: Belgian Daisy 3",
       "max_quiescence_depth": 9,
@@ -172,7 +172,7 @@
       ]
     },
     {
-      "default_depth": 9,
+      "default_depth": 11,
       "id": "tournament-german-1",
       "label": "Tournament: German Daisy 1",
       "max_quiescence_depth": 9,
@@ -191,7 +191,7 @@
       ]
     },
     {
-      "default_depth": 9,
+      "default_depth": 11,
       "id": "tournament-german-2",
       "label": "Tournament: German Daisy 2",
       "max_quiescence_depth": 9,
@@ -210,7 +210,7 @@
       ]
     },
     {
-      "default_depth": 9,
+      "default_depth": 11,
       "id": "tournament-german-3",
       "label": "Tournament: German Daisy 3",
       "max_quiescence_depth": 9,
@@ -267,7 +267,7 @@
       ]
     },
     {
-      "default_depth": 7,
+      "default_depth": 9,
       "id": "hard",
       "label": "Hard",
       "max_quiescence_depth": 9,
@@ -286,7 +286,7 @@
       ]
     },
     {
-      "default_depth": 9,
+      "default_depth": 11,
       "id": "master",
       "label": "Master",
       "max_quiescence_depth": 9,
