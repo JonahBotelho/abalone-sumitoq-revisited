@@ -1164,10 +1164,16 @@ quiescence_native(
 /* Recursively searches the game tree with alpha-beta pruning and TT support. */
 /* Frontier margins are fractions of the marble weight per ply, so they follow each preset's
  * eval scale. A quiet move rarely swings the positional terms by more than a quarter marble. */
-#define RFP_MARGIN 0.30
-#define FUTILITY_MARGIN 0.25
-#define FRONTIER_DEPTH 3
-static const int LMP_COUNTS[FRONTIER_DEPTH + 1] = {0, 12, 20, 32};
+static const int LMP_COUNTS[4] = {0, 12, 20, 32};
+
+static int
+lmp_count(const SearchParams *params, int depth)
+{
+    if (params->lmp_scale <= 0.0) {
+        return depth <= 3 ? LMP_COUNTS[depth] : MAX_MOVES + 1;
+    }
+    return (int) (params->lmp_base + params->lmp_scale * depth * depth);
+}
 
 /* Stores and returns a pruned node's bound. A TT bound may have narrowed the window, so the
  * flag is judged against the caller's window, as the stand-pat fix does. */
@@ -1315,26 +1321,32 @@ minimax_native(
     maximizing = to_move == root_player;
     opponent = to_move == BLACK ? WHITE : BLACK;
 
+    /* Without a table move the ordering is a guess; a shallower pass costs less and seeds one. */
+    if (ctx->fast_pruning && ctx->params.iir_depth > 0 && depth >= ctx->params.iir_depth &&
+            !move_has_value(&tt_move)) {
+        --depth;
+    }
+
     /* Shallow nodes away from the move limit may trust the static eval with a margin. */
-    frontier = ctx->fast_pruning && depth <= FRONTIER_DEPTH &&
-        (remaining_game_moves < 0 || remaining_game_moves > depth);
-    if (frontier && (ctx->features & SEARCH_RFP) && (maximizing ? isfinite(beta) : isfinite(alpha))) {
-        double margin = RFP_MARGIN * fabs(ctx->weights[0]) * depth;
+    frontier = ctx->fast_pruning && (remaining_game_moves < 0 || remaining_game_moves > depth);
+    if (frontier && depth <= ctx->params.rfp_depth && (ctx->features & SEARCH_RFP) &&
+            (maximizing ? isfinite(beta) : isfinite(alpha))) {
+        double margin = ctx->params.rfp_margin * fabs(ctx->weights[0]) * depth;
         static_eval = evaluate_cached(board, root_player, ctx, NULL);
         if (maximizing ? static_eval - margin >= beta : static_eval + margin <= alpha) {
             return fail_hard(ctx, key, depth, maximizing, alpha, beta, initial_alpha, initial_beta,
                              out_value, out_move, out_flag);
         }
     }
-    if (frontier && depth <= 2 && (ctx->features & SEARCH_FUTILITY)) {
-        double margin = FUTILITY_MARGIN * fabs(ctx->weights[0]) * depth;
+    if (frontier && depth <= ctx->params.futility_depth && (ctx->features & SEARCH_FUTILITY)) {
+        double margin = ctx->params.futility_margin * fabs(ctx->weights[0]) * depth;
         if (isnan(static_eval)) {
             static_eval = evaluate_cached(board, root_player, ctx, NULL);
         }
         futility_value = maximizing ? static_eval + margin : static_eval - margin;
     }
-    if (frontier && (ctx->features & SEARCH_LMP)) {
-        lmp_limit = LMP_COUNTS[depth];
+    if (frontier && depth <= ctx->params.lmp_depth && (ctx->features & SEARCH_LMP)) {
+        lmp_limit = lmp_count(&ctx->params, depth);
     }
 
     /* Null move: if passing still clears the bound, a real move will too. Skipped inside
@@ -1346,7 +1358,8 @@ minimax_native(
             static_eval = evaluate_cached(board, root_player, ctx, NULL);
         }
         if (maximizing ? static_eval >= beta : static_eval <= alpha) {
-            int null_depth = depth - 1 - (depth >= 6 ? 3 : 2);
+            int null_depth = depth - 1 - (ctx->params.null_divisor > 0 ?
+                ctx->params.null_base + depth / ctx->params.null_divisor : (depth >= 6 ? 3 : 2));
             double null_value = 0.0;
             NativeMove ignored;
             uint8_t null_flag = EXACT;
@@ -1463,12 +1476,16 @@ minimax_native(
             }
         }
         reduction = 0;
-        if ((ctx->features & SEARCH_LMR) && ctx->fast_pruning && depth >= 3 && searched_count >= 3 &&
+        if ((ctx->features & SEARCH_LMR) && ctx->fast_pruning && depth >= 3 &&
+                searched_count >= ctx->params.lmr_min_moves &&
                 !is_terminal_position(&child)) {
             if (!pushes && (killer == NULL || move->id != killer->id)) {
                 if (ctx->features & SEARCH_LMR_LOG) {
                     reduction = g_lmr_reductions[depth < LMR_DEPTHS ? depth : LMR_DEPTHS - 1]
                                                 [searched_count < LMR_MOVES ? searched_count : LMR_MOVES - 1];
+                    if (ctx->params.lmr_null_window > 0 && nextafter(alpha, INFINITY) >= beta) {
+                        reduction += ctx->params.lmr_null_window;
+                    }
                     if (reduction < 1) {
                         reduction = 1;
                     } else if (reduction > depth - 2) {
@@ -1579,6 +1596,7 @@ init_search_context(
     memset(ctx, 0, sizeof(*ctx));
     memcpy(ctx->weights, weights, sizeof(double) * FEATURE_COUNT);
     ctx->features = g_search_features;
+    ctx->params = g_search_params;
     ctx->tie_break_lexicographic = tie_break_lexicographic;
     ctx->deadline_at = deadline_at;
     if (plies > SIZE_MAX / (MAX_MOVES * sizeof(NativeMove))) {

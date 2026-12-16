@@ -517,7 +517,36 @@ py_set_search_features(PyObject *self, PyObject *args)
     return PyLong_FromUnsignedLong(previous);
 }
 
+/* Internal tuning hook: takes and returns the SearchParams fields in declaration order. */
+static PyObject *
+py_set_search_params(PyObject *self, PyObject *args)
+{
+    SearchParams previous = g_search_params;
+    SearchParams next = previous;
+    PyObject *result;
+    (void) self;
+    if (PyTuple_GET_SIZE(args) != 0 && !PyArg_ParseTuple(args, "(diiiiidididdi)",
+            &next.lmr_divisor, &next.lmr_min_moves, &next.lmr_null_window, &next.null_base,
+            &next.null_divisor, &next.rfp_depth, &next.rfp_margin, &next.futility_depth,
+            &next.futility_margin, &next.lmp_depth, &next.lmp_base, &next.lmp_scale, &next.iir_depth)) {
+        return NULL;
+    }
+    if (next.lmr_divisor <= 0.0) {
+        PyErr_SetString(PyExc_ValueError, "lmr_divisor must be positive");
+        return NULL;
+    }
+    result = Py_BuildValue("(diiiiidididdi)",
+        previous.lmr_divisor, previous.lmr_min_moves, previous.lmr_null_window, previous.null_base,
+        previous.null_divisor, previous.rfp_depth, previous.rfp_margin, previous.futility_depth,
+        previous.futility_margin, previous.lmp_depth, previous.lmp_base, previous.lmp_scale, previous.iir_depth);
+    if (result != NULL && PyTuple_GET_SIZE(args) != 0) {
+        set_search_params(&next);
+    }
+    return result;
+}
+
 static PyMethodDef module_methods[] = {
+    {"_set_search_params", py_set_search_params, METH_VARARGS, "Internal hook to read or change search tuning."},
     {"generate_legal_moves", py_generate_legal_moves, METH_VARARGS, "Generate legal moves from a compact board payload."},
     {"evaluate_weighted", py_evaluate_weighted, METH_VARARGS, "Evaluate a board using shared heuristic weights."},
     {"search_weighted", py_search_weighted, METH_VARARGS, "Run the native weighted minimax search."},

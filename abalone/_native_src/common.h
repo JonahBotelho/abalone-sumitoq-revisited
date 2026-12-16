@@ -132,6 +132,27 @@ typedef struct {
 
 typedef struct EvalCache EvalCache;
 
+/* Selective-search knobs. Defaults reproduce the tuned fixed rules; tools may change them
+ * between searches to test deeper pruning without a rebuild. */
+typedef struct {
+    double lmr_divisor;      /* reduction = 0.5 + ln(depth) ln(moves) / divisor */
+    int lmr_min_moves;       /* moves searched before late ones are reduced */
+    int lmr_null_window;     /* extra plies of reduction inside null-window probes */
+    int null_base;           /* R = null_base + depth / null_divisor; null_divisor 0 keeps 2 or 3 */
+    int null_divisor;
+    int rfp_depth;
+    double rfp_margin;       /* marble weights per ply */
+    int futility_depth;
+    double futility_margin;
+    int lmp_depth;
+    double lmp_base;         /* late quiet moves kept: base + scale * depth^2; scale 0 keeps 12/20/32 */
+    double lmp_scale;
+    int iir_depth;           /* without a table move, search one ply shallower from this depth; 0 off */
+} SearchParams;
+#define SEARCH_PARAM_COUNT 13
+extern SearchParams g_search_params;
+void set_search_params(const SearchParams *params);
+
 typedef struct {
     double weights[FEATURE_COUNT];
     int tie_break_lexicographic;
@@ -148,6 +169,7 @@ typedef struct {
     int null_active;
     NativeMove killer_moves[64];
     struct SharedTT *shared_tt; /* replaces tt and tt_seed when set */
+    SearchParams params;
     TTEntry probe;              /* private copy of the last shared-table hit */
 } SearchContext;
 

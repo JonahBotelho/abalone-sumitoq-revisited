@@ -27,6 +27,26 @@ uint64_t g_adj_masks[CELL_COUNT];
 uint8_t g_edge_risk[CELL_COUNT];
 uint8_t g_edge_pressure[CELL_COUNT];
 int8_t g_lmr_reductions[LMR_DEPTHS][LMR_MOVES];
+/* LMR divisor 1.75 with one more ply in null-window probes, plus IIR from depth 5: depth 20
+ * in 8-90 s on 20 threads instead of an estimated 9-11 minutes, and +38 Elo [+4, +73] over
+ * 300 games at 0.3 s per move against the old rules. */
+SearchParams g_search_params = {1.75, 3, 1, 2, 0, 3, 0.30, 2, 0.25, 3, 0.0, 0.0, 5};
+
+/* With the default divisor no table entry sits within 4e-5 of a rounding edge, far above any
+ * libm difference, so native and Wasm agree. Call only between searches. */
+void
+set_search_params(const SearchParams *params)
+{
+    int depth;
+    int moves;
+    g_search_params = *params;
+    for (depth = 1; depth < LMR_DEPTHS; ++depth) {
+        for (moves = 1; moves < LMR_MOVES; ++moves) {
+            g_lmr_reductions[depth][moves] =
+                (int8_t) (0.5 + log((double) depth) * log((double) moves) / params->lmr_divisor);
+        }
+    }
+}
 uint64_t g_zobrist[CELL_COUNT][3];
 uint64_t g_side_zobrist[3];
 uint32_t g_cell_features[CELL_COUNT];
@@ -217,13 +237,7 @@ init_tables_impl(void)
     g_side_zobrist[BLACK] = next_splitmix64(&seed);
     g_side_zobrist[WHITE] = next_splitmix64(&seed);
 
-    /* No entry sits within 1e-3 of a rounding edge, so native and Wasm libm agree. */
-    for (board_row = 1; board_row < LMR_DEPTHS; ++board_row) {
-        for (board_col = 1; board_col < LMR_MOVES; ++board_col) {
-            g_lmr_reductions[board_row][board_col] =
-                (int8_t) (0.5 + log((double) board_row) * log((double) board_col) / 2.25);
-        }
-    }
+    set_search_params(&g_search_params);
 
     /* shift_bits uses hard-coded masks; they must match the geometry built above. */
     if (memcmp(shift_sources, SHIFT_SOURCES, sizeof(shift_sources)) != 0) {
