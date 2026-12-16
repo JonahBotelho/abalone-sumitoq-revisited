@@ -19,8 +19,11 @@ The Python extension and both Wasm builds use the same C implementation.
 - Evaluation caches each color's contacts and connected groups separately. A quiet move leaves the opposing formation intact, so the engine can reuse it.
 - Timed searches with a requested depth of 20 or greater use a more selective search. A root challenger first needs to beat the current best score in a narrow window. A lower bound triggers a wider search. Late moves can receive less depth, with a full-depth retry when they improve the bound. Captures receive no late-move reduction. Push quiescence remains at nine plies for this model.
 - Parallel searches share completed iterations. A helper that finishes just before the deadline can supply the final result. Searches near the game limit keep the remaining move count in the position key. When an earlier move is excluded to prevent repetition, the engine keeps that turn's score separate from unrestricted visits to the same position.
+- Deep timed searches on one thread use a 6 MiB table with four entries per bucket. This avoids resizing and rehashing mid-search. Fixed-depth work keeps its original table. If the 6 MiB allocation fails, the engine can still start with a small table.
 
 Depth describes the completed iteration of a selective alpha-beta search. Different branches can receive different amounts of work. A deeper number alone does not establish better play. Fixed-depth parity, elapsed time and game results are measured separately.
+
+In a one-thread comparison with the same weights and a three-second budget, switching to the 6 MiB table raised median depth from 18 to 20. Seven of 12 positions reached depth 20, up from three. In 96 color-swapped games at 220 ms per turn the smaller table scored 35 wins, 34 draws and 27 losses against the growing table. A 12 MiB alternative scored 30 wins, 31 draws and 35 losses in its own 96 games.
 
 ## Fitting the evaluation
 
@@ -54,7 +57,20 @@ Each opening was played from both sides. The game limit was 80 plies. Equal capt
 
 The second update used 69% of the first update's aggregate search time at fixed depth. Its largest gain came on German Daisy. On Belgian Daisy the second update scored 21 wins, 19 draws and 24 losses against the first at fixed depth. This is one reason to test the full engine against the original on each layout.
 
-The last row isolates the weights on the same optimized engine, with 32 distinct first moves per layout. The update used 53% of the original weights' aggregate search time. Standard scored 11 wins, 39 draws and 14 losses. Belgian Daisy scored 30 wins, 15 draws and 19 losses. German Daisy scored 37 wins, 14 draws and 13 losses.
+The last row isolates the weights on the same optimized engine, with 32 distinct first moves per layout. The update used 53% of the original weights' aggregate search time. Standard scored 11 wins, 39 draws and 14 losses. The follow-up included every legal opening to check whether that small deficit persisted.
+
+### Fixed depth across every first move
+
+Each of the 176 legal first moves was played twice, switching the model's color. Both sides used one search thread, a depth cap of 11, nine plies of push quiescence and the same 80-ply game limit. Depth was capped by the moves remaining. These results include the 192 games above and cover some of the openings used in tuning.
+
+| Layout | Wins | Draws | Losses | Score with half a point per draw | Draws won on time | Search time relative to original weights |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Standard | 19 | 52 | 17 | 51.1% | 45 | 61.3% |
+| Belgian Daisy | 48 | 32 | 24 | 61.5% | 32 | 52.9% |
+| German Daisy | 95 | 37 | 28 | 70.9% | 35 | 47.4% |
+| All layouts | 162 | 121 | 69 | 63.2% | 112 | 51.4% |
+
+Standard was close on captures. The clearest improvement there was time. The evaluator uses the same nine features throughout. The new weights reduce search time mainly by changing which lines the engine pursues. Counting the faster side as the winner of each equal-capture game gives the update 274 wins in 352 games.
 
 See [benchmarking and tuning](benchmarking-and-tuning.md#testing-a-search-change-on-all-three-layouts) for cross-build timing, matches and the first fit. To collect fresh examples with a deeper clocked search, try
 

@@ -576,6 +576,9 @@ typedef struct {
 
 #define SHARED_TT_ENTRIES ((size_t) ABALONE_TT_MAX_ENTRIES)
 #define SHARED_TT_WAYS (SHARED_TT_ENTRIES < 4U ? SHARED_TT_ENTRIES : 4U)
+/* A single search thread benefits from the same four-way replacement
+ * policy with a smaller working set (6 MiB at 24 bytes per entry). */
+#define SOLO_TT_ENTRIES ((size_t) (1U << 18))
 
 /* The checksum rejects a mixed snapshot, but each individual word still needs
  * an atomic access. MSVC x64 has atomic aligned 64-bit loads and stores. */
@@ -686,17 +689,19 @@ shared_tt_store(SharedTT *table, uint64_t key, int depth, double value, uint8_t 
 
 /* Starts a new search generation, allocating the table on first use. */
 static int
-shared_tt_begin(SharedTT *table)
+shared_tt_begin(SharedTT *table, size_t limit)
 {
     if (table->entries == NULL) {
-        table->entries = (SharedTTEntry *) calloc(SHARED_TT_ENTRIES, sizeof(SharedTTEntry));
+        size_t capacity = limit < SHARED_TT_ENTRIES ? limit : SHARED_TT_ENTRIES;
+        table->entries = (SharedTTEntry *) calloc(capacity, sizeof(SharedTTEntry));
         if (table->entries == NULL) {
             return 0;
         }
-        table->bucket_mask = SHARED_TT_ENTRIES / SHARED_TT_WAYS - 1U;
+        table->bucket_mask = capacity / SHARED_TT_WAYS - 1U;
     }
     if ((++table->generation & 0xFFFFFFU) == 0) {
-        memset(table->entries, 0, SHARED_TT_ENTRIES * sizeof(SharedTTEntry));
+        size_t capacity = (table->bucket_mask + 1U) * SHARED_TT_WAYS;
+        memset(table->entries, 0, capacity * sizeof(SharedTTEntry));
         ++table->generation;
     }
     return 1;
@@ -2558,6 +2563,7 @@ search_weighted_native_single_threaded_fast(
     double iteration_seconds[ITERATION_TIME_SLOTS] = {0.0};
     double share_clock = monotonic_seconds();
     double start = share_clock;
+    SharedTT local = {0};
     int completed_depth = 0;
     int depth;
     int status = 0;
@@ -2566,8 +2572,18 @@ search_weighted_native_single_threaded_fast(
         return -1;
     }
     if (!init_search_context(ctx, weights, root->tie_break_lexicographic, deadline_at,
-                             requested_depth, root->max_quiescence_depth) ||
-            (shared_tt == NULL && !tt_init(&ctx->tt, 1024U))) {
+                             requested_depth, root->max_quiescence_depth)) {
+        status = -1;
+        goto cleanup;
+    }
+    /* Avoid repeated rehashing in long single-threaded searches, including
+     * the browser's fallback and ponder worker. Retain the growing table
+     * for fixed-depth work and as a fallback on allocation failure. */
+    if (shared_tt == NULL && (ctx->features & SEARCH_DEEP_TIMED) &&
+            deadline_at > start && shared_tt_begin(&local, SOLO_TT_ENTRIES)) {
+        shared_tt = &local;
+    }
+    if (shared_tt == NULL && !tt_init(&ctx->tt, 1024U)) {
         status = -1;
         goto cleanup;
     }
@@ -2668,6 +2684,7 @@ search_weighted_native_single_threaded_fast(
     out_result->root_candidate_count = 0;
 
 cleanup:
+    shared_tt_free(&local);
     free_search_context(ctx);
     free(ctx);
     return status < 0 ? -1 : 0;
@@ -2857,7 +2874,7 @@ search_weighted_native_lazy(
     if (pool->shared_tt == NULL) {
         pool->shared_tt = (SharedTT *) calloc(1, sizeof(SharedTT));
     }
-    if (pool->shared_tt == NULL || !shared_tt_begin(pool->shared_tt)) {
+    if (pool->shared_tt == NULL || !shared_tt_begin(pool->shared_tt, SHARED_TT_ENTRIES)) {
         release_root_search_pool(pool);
         return search_weighted_native_single_threaded_fast(root, weights, requested_depth,
             deadline_at, legal_moves, legal_count, avoidance_applied, out_result, NULL, NULL);
