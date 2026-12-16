@@ -124,7 +124,7 @@ All fields are optional — send only the keys you want to update:
 |-------|------|---------|-------------|
 | `mode` | string | `"hvh"` | `"hvh"`, `"hva"`, or `"ava"` |
 | `human_side` | string / int | `"black"` | Human side in `"hva"` mode (`"black"` / `1` or `"white"` / `2`) |
-| `ai_depth` | int / null | `null` | Optional global search-depth override (`1–10`); `null` uses preset default |
+| `ai_depth` | int / null | `null` | Optional global search-depth override (`1–25`). `null` uses the preset default. |
 | `black_ai_depth` | int / null | `null` | Optional per-side search-depth override for Black (`0` or positive int) |
 | `white_ai_depth` | int / null | `null` | Optional per-side search-depth override for White (`0` or positive int) |
 | `black_ai_id` | string | `"default"` | AI preset ID for Black |

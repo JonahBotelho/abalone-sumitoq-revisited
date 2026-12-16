@@ -853,6 +853,13 @@ class AgentRuntimeTests(unittest.TestCase):
         self.assertEqual(progress.update.call_args_list[0].args, (1, first_game))
         self.assertEqual(progress.update.call_args_list[1].args, (2, second_game))
 
+    def test_match_rejects_out_of_range_depth(self):
+        for depth in ("0", "26"):
+            with self.subTest(depth=depth), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as error:
+                    match_main(["--black-ai", "default", "--white-ai", "kyle", "--depth", depth])
+                self.assertEqual(error.exception.code, 2)
+
     def test_match_mode_passes_jobs_to_parallel_scheduler(self):
         games = [
             {
@@ -885,13 +892,14 @@ class AgentRuntimeTests(unittest.TestCase):
                             "--black-ai", "default",
                             "--white-ai", "kyle",
                             "--rounds", "1",
-                            "--depth", "1",
+                            "--depth", "25",
                             "--jobs", "4",
                         ]
                     )
 
         resolve_count.assert_called_once_with(4, 2)
         scheduled_games, worker_count, _progress = run_matches.call_args.args
+        self.assertEqual([game["depth"] for game in scheduled_games], [25, 25])
         self.assertEqual(worker_count, 2)
         self.assertEqual(len(scheduled_games), 2)
         self.assertEqual(scheduled_games[0]["black_ai_id"], "default")

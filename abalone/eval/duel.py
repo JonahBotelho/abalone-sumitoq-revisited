@@ -11,6 +11,7 @@ from .. import native
 from ..ai.heuristics import FEATURE_ORDER
 from ..ai.registry import get_agent, get_agent_weights, list_agents
 from ..game.board import BLACK, WHITE
+from ..game.config import MAX_SEARCH_DEPTH
 from . import gauntlet as eval_gauntlet
 from .runner import format_duration, progress_bar, run_parallel_jobs
 
@@ -32,7 +33,9 @@ def _build_parser() -> argparse.ArgumentParser:
         "--depth",
         type=int,
         default=None,
-        help="Optional shared AI search depth override (1-5). Omit to use each preset's default depth.",
+        choices=range(1, MAX_SEARCH_DEPTH + 1),
+        metavar=f"1-{MAX_SEARCH_DEPTH}",
+        help="Maximum search depth for both players. Omit to use each preset's default depth.",
     )
     parser.add_argument(
         "--layout",
@@ -402,8 +405,6 @@ def _print_all_opponents_report(agent_id: str, games: List[dict]) -> None:
 
 
 def _validate_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
-    if args.depth is not None and (args.depth < 1 or args.depth > 10):
-        parser.error("--depth must be between 1 and 10")
     if args.jobs is not None and args.jobs < 1:
         parser.error("--jobs must be >= 1")
     if args.iterations is not None and args.iterations < 1:

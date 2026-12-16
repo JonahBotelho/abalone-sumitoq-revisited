@@ -25,7 +25,7 @@ python run.py match \
 | `--black-ai` | Preset assigned to Black in game 1 of each round |
 | `--white-ai` | Preset assigned to White in game 1 of each round |
 | `--rounds` | Number of side-swapped rounds |
-| `--depth` | Shared search-depth override (`1–10`); omit to use each preset's default depth |
+| `--depth` | Maximum search depth for both players (`1–25`). Omit to use each preset's default depth. |
 | `--layout` | `standard`, `belgian_daisy`, or `german_daisy` |
 | `--move-time-s` | Per-turn time limit in seconds for both colors |
 | `--max-moves` | Move cap before draw/tiebreak |

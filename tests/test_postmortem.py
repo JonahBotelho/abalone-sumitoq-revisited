@@ -25,13 +25,13 @@ class PostmortemTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             site.read_board(cells + [cells[0]])
 
-    def test_depth_up_to_twenty(self):
+    def test_depth_up_to_twenty_five(self):
         parser = site.build_parser()
-        for depth in (1, 11, 20):
+        for depth in (1, 11, 20, 21, 25):
             self.assertEqual(parser.parse_args(["--depth", str(depth)]).depth, depth)
 
     def test_invalid_options_fail_before_launch(self):
-        for args in (["--model", "unknown"], ["--depth", "0"], ["--depth", "21"],
+        for args in (["--model", "unknown"], ["--depth", "0"], ["--depth", "26"],
                      ["--time-limit", "nan"], ["--time-limit", "0"]):
             with self.subTest(args=args), redirect_stderr(io.StringIO()):
                 with self.assertRaises(SystemExit) as error:

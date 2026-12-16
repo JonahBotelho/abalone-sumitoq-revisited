@@ -26,7 +26,7 @@ class GameSession:
         agent_depth_overrides: Optional[Dict[int, int]] = None,
         telemetry_agent_ids: Optional[Set[str]] = None,
     ):
-        """Initialize session state, timers, and a standard starting board."""
+        """Initialize session state, timers, and the configured starting board."""
         self.initial_time_ms = initial_time_ms
         self.config = config or GameConfig()
         self.opening_seed = opening_seed
@@ -57,7 +57,7 @@ class GameSession:
         self._resigned = False
         self._resign_winner: Optional[int] = None
 
-        self.board.setup_standard()
+        self.board.setup_layout(self.config.board_layout)
 
     @property
     def controllers(self) -> Dict[int, str]:

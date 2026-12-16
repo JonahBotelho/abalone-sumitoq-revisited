@@ -7,6 +7,7 @@ from ..ai.registry import AGENTS_BY_ID, get_agent
 from ..ai.types import AgentConfig
 from ..native import preflight_or_exit
 from .board import BLACK, EMPTY, WHITE, Board, Move, NAME_TO_DIR
+from .config import MAX_SEARCH_DEPTH
 
 URL = "https://jonotopo.github.io/AbalonePostMortem/"
 COLORS = {"b": BLACK, "w": WHITE}
@@ -129,7 +130,7 @@ def build_parser():
         description="Play the 'You play' side on AbalonePostMortem after you click New game.",
     )
     parser.add_argument("--model", choices=sorted(AGENTS_BY_ID), default="default")
-    parser.add_argument("--depth", type=int, choices=range(1, 21), metavar="1-20",
+    parser.add_argument("--depth", type=int, choices=range(1, MAX_SEARCH_DEPTH + 1), metavar=f"1-{MAX_SEARCH_DEPTH}",
                         help="Max depth (default: preset).")
     parser.add_argument("--time-limit", type=float, default=1, metavar="SECONDS",
                         help="Local search budget per move in seconds (default: 1).")
