@@ -59,11 +59,12 @@ extern uint8_t g_cols[CELL_COUNT];
 extern uint8_t g_neighbors[CELL_COUNT][DIR_COUNT];
 extern uint8_t g_bit_index[CELL_COUNT];
 extern uint8_t g_cell_index[CELL_COUNT];
-extern const uint8_t g_shift_distance[DIR_COUNT];
-extern uint64_t g_shift_sources[DIR_COUNT][2];
 extern uint64_t g_adj_masks[CELL_COUNT];
 extern uint8_t g_edge_risk[CELL_COUNT];
 extern uint8_t g_edge_pressure[CELL_COUNT];
+#define LMR_DEPTHS 32
+#define LMR_MOVES 64
+extern int8_t g_lmr_reductions[LMR_DEPTHS][LMR_MOVES];
 extern uint64_t g_zobrist[CELL_COUNT][3];
 extern uint64_t g_side_zobrist[3];
 extern uint32_t g_cell_features[CELL_COUNT];
@@ -146,6 +147,8 @@ typedef struct {
     unsigned int features;
     int null_active;
     NativeMove killer_moves[64];
+    struct SharedTT *shared_tt; /* replaces tt and tt_seed when set */
+    TTEntry probe;              /* private copy of the last shared-table hit */
 } SearchContext;
 
 typedef struct {
@@ -178,6 +181,8 @@ int board_init(BoardState *board, const uint8_t *cells, int black_score, int whi
 void board_set_cell(BoardState *board, uint8_t idx, uint8_t color);
 int generate_legal_moves_native(const BoardState *board, int player, NativeMove *moves);
 int generate_push_moves_native(const BoardState *board, int player, NativeMove *moves);
+/* Legal moves in bitboard order, for search paths that rank moves themselves. */
+int generate_search_moves_native(const BoardState *board, int player, NativeMove *moves);
 double evaluate_weighted_native(const BoardState *board, int player, const double *weights);
 double evaluate_cached(const BoardState *board, int player, SearchContext *ctx, uint8_t *push_sides);
 int is_catalog_move_legal(const BoardState *board, int player, const NativeMove *move);
@@ -256,8 +261,20 @@ void set_native_root_threads_override(int count);
 /* Selective search features, used only by the fast search paths. */
 #define SEARCH_NULL_MOVE 1U
 #define SEARCH_LMR 2U
-/* Both won equal-time matches against the plain search: about +190 Elo together. */
-#define SEARCH_DEFAULT_FEATURES (SEARCH_NULL_MOVE | SEARCH_LMR)
+#define SEARCH_RFP 4U
+#define SEARCH_FUTILITY 8U
+#define SEARCH_LMP 16U
+#define SEARCH_LMR_LOG 32U
+/* Lazy SMP: helpers share one table and race the main thread. Timed searches only, unless
+ * SEARCH_LAZY_ALWAYS also asks for it on fixed-depth searches, for measurement. */
+#define SEARCH_LAZY_SMP 64U
+#define SEARCH_LAZY_ALWAYS 128U
+/* Null move and LMR won about +190 Elo over the plain search at equal time. The frontier
+ * pruning and log LMR set added about +70 more over 120 games and reaches about a ply deeper.
+ * Lazy SMP beat root splitting by about +60 over 180 timed games at four and nine threads. */
+#define SEARCH_DEFAULT_FEATURES \
+    (SEARCH_NULL_MOVE | SEARCH_LMR | SEARCH_RFP | SEARCH_FUTILITY | SEARCH_LMP | SEARCH_LMR_LOG | \
+     SEARCH_LAZY_SMP)
 void set_search_features(unsigned int features);
 unsigned int get_search_features(void);
 
@@ -268,13 +285,26 @@ bit_for(uint8_t idx)
     return 1ULL << g_bit_index[idx];
 }
 
+/* Cells whose neighbor exists in each direction, split by whether the neighbor's bit index
+ * is higher or lower. Constants let the compiler fold shifts in unrolled direction loops;
+ * init_tables checks them against the geometry it builds. */
+static const uint64_t SHIFT_SOURCES[DIR_COUNT][2] = {
+    {0x0FEF7F7DFBF7DFDEULL, 0x1000000000000000ULL},
+    {0x0000000000000001ULL, 0x1FDEFEFBF7EFBFBCULL},
+    {0x0000FFFBFFEFFFBFULL, 0x1FC0000000000000ULL},
+    {0x0000000000001FC0ULL, 0x1FFF7FFDFFF7E000ULL},
+    {0x00007F7FFBFFDFFEULL, 0x1FE0800000000000ULL},
+    {0x0000000000003FC1ULL, 0x1FDFFEFFF7FF8000ULL},
+};
+static const uint8_t SHIFT_DISTANCE[DIR_COUNT] = {1, 60, 13, 48, 14, 47};
+
 /* Shifts only sources whose neighbor exists in the requested direction. */
 static inline uint64_t
 shift_bits(uint64_t bits, uint8_t dir)
 {
-    unsigned int distance = g_shift_distance[dir];
-    return ((bits & g_shift_sources[dir][0]) << distance) |
-        ((bits & g_shift_sources[dir][1]) >> (CELL_COUNT - distance));
+    unsigned int distance = SHIFT_DISTANCE[dir];
+    return ((bits & SHIFT_SOURCES[dir][0]) << distance) |
+        ((bits & SHIFT_SOURCES[dir][1]) >> (CELL_COUNT - distance));
 }
 
 /* Returns the index of the lowest set bit in a nonzero bitboard. */
