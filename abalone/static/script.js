@@ -261,9 +261,10 @@ function populateAgentSelectors(preferredValues = {}) {
         const el = document.getElementById(cfg.id);
         if (!el) continue;
         const current = cfg.value || el.value;
-        el.innerHTML = agents.map(agent => (
-            `<option value="${agent.id}">${agent.label} (${agent.owner})</option>`
-        )).join('');
+        el.replaceChildren(...agents.map(agent => {
+            const named = agent.label === agent.owner || agent.label.startsWith(`${agent.owner}:`);
+            return new Option(named ? agent.label : `${agent.label} (${agent.owner})`, agent.id);
+        }));
         if (current) el.value = current;
     }
 }
