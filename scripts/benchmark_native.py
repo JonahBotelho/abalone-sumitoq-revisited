@@ -1,4 +1,4 @@
-"""Replay the same positions against separate native builds and time searches."""
+"""Compare native builds, run paired games and time native or Wasm searches."""
 
 import argparse
 from concurrent.futures import ProcessPoolExecutor
@@ -160,8 +160,7 @@ def timing_positions(args):
         yield layout, board, WHITE if args.reply else BLACK, int(args.reply)
 
 
-def benchmark(args):
-    weights = read_weights(args.weights)
+def timing_cases(args):
     for layout, board, player, ply in timing_positions(args):
         preset = args.preset or PRESETS[layout]
         remaining = args.max_moves
@@ -172,20 +171,63 @@ def benchmark(args):
         elif args.reply and layout != "standard":
             remaining = 79
         for depth in args.depths:
-            started = perf_counter()
-            result = search(board, player, preset, depth,
-                            remaining=remaining, budget=args.budget_ms, weights=weights)
-            yield {
+            yield board, player, {
                 "layout": layout,
                 "preset": preset,
                 "reply": args.reply,
                 "ply": ply,
                 "remaining_game_moves": remaining,
                 "requested_depth": depth,
-                "elapsed_ms": (perf_counter() - started) * 1000,
-                "nodes": result["nodes"],
-                **result_fields(result),
             }
+
+
+def benchmark_wasm(args, weights):
+    """Use the same Node harness and binary interface as the Wasm parity tests."""
+    from abalone.ai.heuristics import FEATURE_ORDER
+    from abalone.ai.registry import get_agent
+    from abalone.game.board import BLACK, WHITE
+    from abalone.native import _decode_move, _encode_board_cells
+
+    positions = list(timing_cases(args))
+    cases = []
+    for board, player, fields in positions:
+        agent = get_agent(fields["preset"])
+        cases.append(dict(
+            op="search", cells=list(_encode_board_cells(board)), player=player,
+            black_score=board.score[BLACK], white_score=board.score[WHITE],
+            weights=weights or [agent.evaluator.weights[key] for key in FEATURE_ORDER],
+            depth=fields["requested_depth"], time_budget_ms=args.budget_ms,
+            remaining_game_moves=fields["remaining_game_moves"],
+            max_quiescence_depth=agent.max_quiescence_depth, tie_break=agent.tie_break,
+        ))
+    # Initialize the worker pool and JIT before starting the measured batch.
+    warmup = [dict(case, depth=min(6, case["depth"]), time_budget_ms=None) for case in cases[:4]]
+    command = ["node", str(REPO_ROOT / "tests" / "wasm_parity.mjs"),
+               "--mode", args.wasm, "--directory", str(args.engine)]
+    data = subprocess.run(command, input=json.dumps({"cases": warmup + cases}),
+                          stdout=subprocess.PIPE, check=True, text=True)
+    results = json.loads(data.stdout)["results"][len(warmup):]
+    for (board, player, fields), result in zip(positions, results, strict=True):
+        move = result["move"]
+        if move:
+            result["move"] = _decode_move((move["marbles"], move["dir_idx"]))
+            if not board.is_legal_move(result["move"], player):
+                raise RuntimeError(f"Illegal Wasm move in {fields}")
+        yield {**fields, "wasm": args.wasm, "elapsed_ms": result["elapsed_ms"],
+               "nodes": result["nodes"], **result_fields(result)}
+
+
+def benchmark(args):
+    weights = read_weights(args.weights)
+    if args.wasm:
+        yield from benchmark_wasm(args, weights)
+        return
+    for board, player, fields in timing_cases(args):
+        started = perf_counter()
+        result = search(board, player, fields["preset"], fields["requested_depth"],
+                        remaining=fields["remaining_game_moves"], budget=args.budget_ms, weights=weights)
+        yield {**fields, "elapsed_ms": (perf_counter() - started) * 1000,
+               "nodes": result["nodes"], **result_fields(result)}
 
 
 def read_rows(path):
@@ -229,6 +271,8 @@ def timing_subprocess(engine, args, *, depths, weights):
     ]
     if args.budget_ms is not None:
         command.extend(("--budget-ms", str(args.budget_ms)))
+    if args.wasm:
+        command.extend(("--wasm", args.wasm))
     if args.preset:
         command.extend(("--preset", args.preset))
     if weights:
@@ -367,8 +411,8 @@ def matches(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--engine", type=Path, help="Directory passed to build_ext --build-lib")
-    parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--engine", type=Path, help="Native build directory, or bundle directory with --wasm")
+    parser.add_argument("--workers", type=int, default=4, help="Native root worker setting (1 for serial)")
     commands = parser.add_subparsers(dest="command", required=True)
     corpus = commands.add_parser("corpus")
     corpus.add_argument("output", type=Path)
@@ -400,6 +444,8 @@ def main():
         command.add_argument("--budget-ms", type=int, required=command is match)
         command.add_argument("--output", type=Path)
     for command in (timing, pairs):
+        command.add_argument("--wasm", choices=("mt", "st"),
+                             help="Use Node. Point --engine and --baseline at Wasm bundle directories.")
         source = command.add_mutually_exclusive_group()
         source.add_argument("--reply", action="store_true", help="Search White's reply to a seeded move")
         source.add_argument("--positions", type=Path, help="Search a JSONL corpus of positions instead of starts")
@@ -412,6 +458,9 @@ def main():
         parser.error("--pairs must be positive")
     if args.command in ("paired", "time") and min(args.depths) < 1:
         parser.error("--depths must be positive")
+    if (args.command in ("paired", "time", "match") and args.budget_ms is not None
+            and not 0 <= args.budget_ms <= 2**31 - 1):
+        parser.error("--budget-ms must be non-negative and fit in a signed 32-bit integer")
     if args.command == "match" and (args.max_moves <= args.opening_plies or args.depth < 1 or args.budget_ms < 1):
         parser.error("Use a positive depth and budget and leave moves after the opening")
     if args.command in ("time", "paired") and args.max_moves is not None and args.max_moves <= int(args.reply):
@@ -424,7 +473,8 @@ def main():
         write_rows(paired_timings(args), args.output)
         return 0
     os.environ["ABALONE_NATIVE_ROOT_THREADS"] = str(args.workers)
-    load_engine(args.engine)
+    if args.command != "time" or not args.wasm:
+        load_engine(args.engine)
     if args.command == "corpus":
         write_rows(generate_corpus(), args.output)
     elif args.command == "replay":

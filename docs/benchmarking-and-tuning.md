@@ -172,6 +172,16 @@ Run two tests to separate computation speed from the evaluation and pruning chan
 
 Both tests call native search directly. This bypasses the opening book and random first move. Without `--positions`, the tool measures the three starts. Pass `--reply` to measure the response to a seeded opening instead.
 
+### Timing the browser engines
+
+Use `--wasm mt` for the threaded bundle or `--wasm st` for the fallback. The Node harness warms up each engine, checks move legality and measures the search itself. Loading the game, downloading assets and looking up book entries are outside the measurement. The bundles use their compiled thread settings.
+
+```bash
+python scripts/benchmark_native.py --engine abalone/static/wasm time --wasm mt --preset tournament-belgian-3 --positions tests/fixtures/search_positions.jsonl --max-moves 80 --depths 25 --budget-ms 5000 --output build/web.jsonl
+```
+
+For the same paired comparisons as above, save the original JS and Wasm files together in `build/before/wasm`. Replace `--engine . --workers 11 paired --baseline build/before` with `--engine abalone/static/wasm paired --wasm mt --baseline build/before/wasm`. The two builds run separately in alternating order.
+
 ### Measuring playing strength across builds
 
 The `match` subcommand keeps the two engines in separate processes. Only the side to move runs, with timing measured inside its process. Each pair uses one seeded opening with the colors swapped. The summary scores equal captures as draws, and the JSONL includes both clocks for checking time tiebreaks separately.

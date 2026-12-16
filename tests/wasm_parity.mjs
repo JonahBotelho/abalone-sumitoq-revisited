@@ -1,5 +1,7 @@
 import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { formatMoveNotation, INDEX_TO_POS } from '../abalone/static/session.js';
 
@@ -14,9 +16,10 @@ const MOVE_SIZE = 6;
 const SEARCH_RESULT_SIZE = 40;
 const ROOT_CANDIDATE_SIZE = 24;
 
-async function loadEngine(engine) {
+async function loadEngine(engine, directory) {
     if (!Object.hasOwn(BUNDLES, engine)) throw new Error(`Unknown engine '${engine}'`);
-    const url = new URL(`../abalone/static/wasm/${BUNDLES[engine]}`, import.meta.url);
+    const url = directory ? pathToFileURL(resolve(directory, BUNDLES[engine])) :
+        new URL(`../abalone/static/wasm/${BUNDLES[engine]}`, import.meta.url);
     const { default: createModule } = await import(url.href);
     const mod = await createModule({ print: console.error, printErr: console.error });
     mod._wasm_init();
@@ -184,15 +187,15 @@ function runCase(mod, engine, testCase, index) {
     }
 }
 
-async function runSingleEngine(mode, cases) {
-    const { mod, ...metadata } = await loadEngine(mode);
+async function runSingleEngine(mode, cases, directory) {
+    const { mod, ...metadata } = await loadEngine(mode, directory);
     return { mode, ...metadata, results: cases.map((testCase, index) => runCase(mod, mode, testCase, index)) };
 }
 
 try {
-    const { values } = parseArgs({ options: { mode: { type: 'string' } } });
+    const { values } = parseArgs({ options: { mode: { type: 'string' }, directory: { type: 'string' } } });
     const payload = JSON.parse(readFileSync(0, 'utf8'));
-    const response = await runSingleEngine(values.mode ?? payload.mode ?? 'mt', payload.cases);
+    const response = await runSingleEngine(values.mode ?? payload.mode ?? 'mt', payload.cases, values.directory);
     // Wait for stdout to flush before stopping the persistent pthread workers.
     await new Promise((resolve, reject) => {
         process.stdout.write(`${JSON.stringify(response)}\n`, error => {

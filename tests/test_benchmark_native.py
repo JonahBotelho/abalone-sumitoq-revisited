@@ -3,6 +3,7 @@
 from contextlib import redirect_stderr
 import io
 from pathlib import Path
+import shutil
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -24,6 +25,20 @@ class BenchmarkTests(unittest.TestCase):
         weights = bench.read_weights(FIXTURES / "tournament-belgian-3-baseline.json")
         self.assertEqual(len(weights), 9)
         self.assertEqual(weights[:3], [42225.031, 699.233, 132.311])
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required")
+    def test_wasm_benchmark_excludes_warmup_and_decodes_the_move(self):
+        args = SimpleNamespace(
+            engine=bench.REPO_ROOT / "abalone" / "static" / "wasm",
+            positions=FIXTURES / "search_positions.jsonl", layouts=["standard"], reply=False,
+            preset="tournament-belgian-3", weights=FIXTURES / "tournament-belgian-3-baseline.json",
+            depths=[5], budget_ms=None, max_moves=80, wasm="st",
+        )
+        rows = list(bench.benchmark(args))
+        self.assertEqual([r["remaining_game_moves"] for r in rows], [80, 79, 71, 62, 49, 34, 27])
+        self.assertTrue(all(r["completed_depth"] == 5 and not r["timed_out"] for r in rows))
+        self.assertEqual(rows[0]["move"], "3:a1d4")
+        self.assertAlmostEqual(rows[0]["score"], 6657.593)
 
     def test_paired_games_replay_the_same_opening_from_both_sides(self):
         class Engine:
