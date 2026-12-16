@@ -60,6 +60,25 @@ python run.py profile --depth 4 --max-moves 4
 python -m unittest discover -s tests -v
 ```
 
+## Play against AbalonePostMortem
+
+After [native setup](#native-setup), install the optional Playwright dependency and Chromium once:
+
+```bash
+python -m pip install playwright
+python -m playwright install chromium
+```
+
+```bash
+python run.py postmortem --model kyle --depth 8 --time-limit 2.5
+```
+
+In the [game window](https://jonotopo.github.io/AbalonePostMortem/), set **You play** to **Black** or **White** for the local model. Choose the layout, opposing AI, its thinking time and the move limit. Click **New game** to start. The model ignores the board shown on page load and waits for the site's opening move when playing White. **Both sides** and **Neither** leave the local model idle.
+
+`--time-limit` is the local search budget in seconds per move (default 1). `--depth` accepts 1–20 plies and defaults to the model's preset. The model searches from its first turn and may finish at a lower depth when time runs out. The terminal prints each local move, completed depth and search time. Use `python run.py postmortem --help` to list model IDs.
+
+Click **New game** again to restart with the current page settings. Close the browser or press Ctrl+C to stop.
+
 ## Build Artifacts & Hosting
 
 ### WebAssembly Bundles & Vercel Static Hosting
