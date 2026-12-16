@@ -376,6 +376,14 @@ class WasmParityTests(unittest.TestCase):
         for depth, reference in expected.items():
             self.assertEqual(reference["completed_depth"], depth)
             self.assertFalse(reference["timed_out"])
+        excluded = expected[25]["move"]
+        restricted = native.search_weighted(
+            board, BLACK, ZERO_WEIGHTS, **dict(cap_options, avoid_move=excluded),
+        )
+        self.assertTrue(restricted["avoidance_applied"])
+        self.assertNotEqual(restricted["move"], excluded)
+        avoid = dict(marbles=[POSITION_INDEX[pos] for pos in excluded.marbles],
+                     dir_idx=DIRECTION_INDEX[excluded.direction], is_inline=excluded.is_inline)
         cases = [
             search_case("depth-4", board, BLACK, weights, options),
             search_case("depth-5", board, BLACK, depth_five_weights, depth_five_options),
@@ -384,6 +392,8 @@ class WasmParityTests(unittest.TestCase):
             search_case("deep-deadline", board, BLACK, ordered_weights(get_agent_weights("tournament-belgian-3")),
                         dict(options, depth=25, time_budget_ms=75, remaining_game_moves=80)),
             search_case("complete-after-deep-deadline", board, BLACK, ZERO_WEIGHTS, cap_options),
+            search_case("restricted", board, BLACK, ZERO_WEIGHTS, dict(cap_options, avoid_move=avoid)),
+            search_case("unrestricted", board, BLACK, ZERO_WEIGHTS, cap_options),
             search_case("depth-5-after-deep-deadline", board, BLACK, depth_five_weights, depth_five_options),
         ]
         legal_moves = native.generate_legal_moves(board, BLACK)
@@ -396,7 +406,8 @@ class WasmParityTests(unittest.TestCase):
                         self.assertIn(self.decode_move(result["move"]), legal_moves)
                     else:
                         depth = case["depth"]
-                        reference = expected[depth]
+                        reference = restricted if case["id"] == "restricted" else expected[depth]
+                        self.assertEqual(result["avoidance_applied"], case["id"] == "restricted")
                         self.assert_completed_search(result, reference["move"], reference["score"], depth)
 
 

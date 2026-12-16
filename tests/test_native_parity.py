@@ -143,6 +143,38 @@ class NativeRegressionTests(unittest.TestCase):
                 self.assertAlmostEqual(result["score"], score, places=6)
                 self.assertEqual(result["completed_depth"], 8)
 
+    @patch.dict(os.environ, {"ABALONE_NATIVE_ROOT_THREADS": "1"})
+    def test_deep_clock_respects_the_last_move_and_repeat_exclusion(self):
+        agent = get_agent("tournament-belgian-3")
+        weights = [agent.evaluator.weights[name] for name in FEATURE_ORDER]
+        for layout in ("standard", "belgian_daisy", "german_daisy"):
+            board = Board()
+            board.setup_layout(layout)
+            moves = generate_legal_moves(board, BLACK)
+            values = {}
+            for move in moves:
+                child = board.copy()
+                child.apply_move(move, BLACK)
+                values[move.to_notation()] = native.evaluate_weighted(child, BLACK, weights)
+            avoid = None
+            for budget in (0, 5000, 5000):
+                with self.subTest(layout=layout, budget=budget, avoid=avoid):
+                    result = native.search_weighted(
+                        board, BLACK, weights, depth=25, max_quiescence_depth=9,
+                        time_budget_ms=budget, remaining_game_moves=1,
+                        tie_break="lexicographic", avoid_move=avoid, root_candidate_limit=0,
+                    )
+                    self.assertIn(result["move"], moves)
+                    if budget == 0:
+                        self.assertTrue(result["timed_out"])
+                        continue
+                    self.assertFalse(result["timed_out"])
+                    self.assertEqual(result["avoidance_applied"], avoid is not None)
+                    self.assertNotEqual(result["move"], avoid)
+                    self.assertEqual(result["score"], max(values.values()))
+                    avoid = result["move"]
+                    self.assertEqual(values.pop(avoid.to_notation()), result["score"])
+
     def test_three_on_two_push_ejects_outer_marble(self):
         board = Board()
         board.clear()

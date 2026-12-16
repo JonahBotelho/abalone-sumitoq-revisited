@@ -13,6 +13,7 @@ typedef struct {
     int max_quiescence_depth;
     int root_remaining_game_moves;
     int tie_break_lexicographic;
+    uint64_t key;
 } RootSearch;
 
 static int32_t g_root_threads_override;
@@ -548,6 +549,17 @@ tt_key_for_state(const BoardState *board, int to_move, int mode, int remaining_g
             mix_hash64((uint64_t) remaining_game_moves + 2ULL);
     }
     return key;
+}
+
+/* A repeat restriction applies only on this turn. When the move limit is
+ * absent or too far away to affect the search, a cycle can reach the same
+ * position with all its moves legal. Keep that lookup separate from the
+ * restricted root, while still sharing the root hint between helpers. */
+static uint64_t
+tt_key_for_root(const BoardState *board, int player, int remaining, int restricted)
+{
+    uint64_t key = tt_key_for_state(board, player, TT_MODE_FULL, remaining);
+    return restricted && remaining < 0 ? key ^ 0x6ec249cef73b98bdULL : key;
 }
 
 struct LazyShare;
@@ -1838,7 +1850,6 @@ lazy_helper_search(RootSearchThreadPool *pool, int helper_index, SearchContext *
 {
     RootSearch root = pool->root;
     NativeMove *ordered = (NativeMove *) malloc(sizeof(NativeMove) * MAX_MOVES);
-    uint64_t root_key = tt_key_for_state(root.board, root.player, TT_MODE_FULL, root.root_remaining_game_moves);
     double parity_scores[2] = {NAN, NAN};
     double spread = aspiration_spread(pool->weights);
     uint64_t nodes = 0;
@@ -1873,7 +1884,7 @@ lazy_helper_search(RootSearchThreadPool *pool, int helper_index, SearchContext *
                 continue;
             }
         }
-        entry = ctx_tt_lookup(ctx, root_key);
+        entry = ctx_tt_lookup(ctx, root.key);
         hint = entry != NULL ? g_move_catalog[entry->move_id].move : g_move_catalog[0].move;
         memcpy(ordered, pool->lazy_moves, sizeof(NativeMove) * (size_t) pool->lazy_count);
         order_moves(root.board, root.player, ordered, pool->lazy_count, &hint, &g_move_catalog[0].move, NULL);
@@ -1884,7 +1895,7 @@ lazy_helper_search(RootSearchThreadPool *pool, int helper_index, SearchContext *
         }
         if (status == 0) {
             parity_scores[depth & 1] = score;
-            ctx_tt_store(ctx, root_key, depth, score, EXACT, &ordered[best_index]);
+            ctx_tt_store(ctx, root.key, depth, score, EXACT, &ordered[best_index]);
             if (pool->lazy_share_on) {
                 LazyShare *share = &pool->lazy_share;
                 root_mutex_lock(share->mutex);
@@ -2269,6 +2280,8 @@ search_weighted_native_serial(
     int completed_depth = 0;
     int timed_out = 0;
     int avoidance_applied = 0;
+    int root_remaining_game_moves = has_remaining_game_moves ? remaining_game_moves : -1;
+    uint64_t root_key;
     RootCandidate *saved_candidates = NULL;
     RootCandidate *depth_candidates = NULL;
     int status = -1;
@@ -2327,6 +2340,7 @@ search_weighted_native_serial(
     }
 
     avoidance_applied = exclude_root_move(legal_moves, &legal_count, avoid_move);
+    root_key = tt_key_for_root(board, player, root_remaining_game_moves, avoidance_applied);
     best_move = legal_moves[0];
 
     for (idx = 1; idx <= requested_depth; ++idx) {
@@ -2340,12 +2354,11 @@ search_weighted_native_serial(
         double alpha = -INFINITY;
         double beta = INFINITY;
         int move_index;
-        int root_remaining_game_moves = has_remaining_game_moves ? remaining_game_moves : -1;
 
         memset(ctx->killer_moves, 0, sizeof(ctx->killer_moves));
 
         memcpy(ordered_root, legal_moves, sizeof(NativeMove) * legal_count);
-        root_entry = tt_lookup(&ctx->tt, tt_key_for_state(board, player, TT_MODE_FULL, root_remaining_game_moves));
+        root_entry = tt_lookup(&ctx->tt, root_key);
         if (root_entry != NULL) {
             tt_move = g_move_catalog[root_entry->move_id].move;
         } else {
@@ -2411,7 +2424,7 @@ search_weighted_native_serial(
             break;
         }
 
-        if (!tt_store(&ctx->tt, tt_key_for_state(board, player, TT_MODE_FULL, root_remaining_game_moves), idx, current_best_score, EXACT, &current_best_move)) {
+        if (!tt_store(&ctx->tt, root_key, idx, current_best_score, EXACT, &current_best_move)) {
             goto cleanup;
         }
 
@@ -2541,8 +2554,6 @@ search_weighted_native_single_threaded_fast(
     double best_score = 0.0;
     double parity_scores[2] = {NAN, NAN};
     double spread = fabs(weights[1]) + fabs(weights[2]) + fabs(weights[4]) + 1.0;
-    uint64_t root_key = tt_key_for_state(root->board, root->player, TT_MODE_FULL,
-                                         root->root_remaining_game_moves);
     uint64_t total_nodes = 0;
     double iteration_seconds[ITERATION_TIME_SLOTS] = {0.0};
     double share_clock = monotonic_seconds();
@@ -2642,7 +2653,7 @@ search_weighted_native_single_threaded_fast(
             iteration_seconds[depth] = monotonic_seconds() - iteration_start;
         }
         share_clock = monotonic_seconds();
-        if (!ctx_tt_store(ctx, root_key, depth, score, EXACT, &best_move)) {
+        if (!ctx_tt_store(ctx, root->key, depth, score, EXACT, &best_move)) {
             status = -1;
             goto cleanup;
         }
@@ -2802,9 +2813,7 @@ search_weighted_native_threaded(
         if (has_deadline && depth < ITERATION_TIME_SLOTS) {
             iteration_seconds[depth] = monotonic_seconds() - iteration_start;
         }
-        if (!ctx_tt_store(ctx, tt_key_for_state(root->board, root->player, TT_MODE_FULL,
-                                                   root->root_remaining_game_moves),
-                      depth, score, EXACT, &best_move)) {
+        if (!ctx_tt_store(ctx, root->key, depth, score, EXACT, &best_move)) {
             status = -1;
             break;
         }
@@ -2930,7 +2939,7 @@ search_weighted_native(
     NativeMove ordered_root[MAX_MOVES];
     RootSearch root = {
         board, ordered_root, player, player == BLACK ? WHITE : BLACK,
-        max_quiescence_depth, remaining, tie_break_lexicographic
+        max_quiescence_depth, remaining, tie_break_lexicographic, 0
     };
     int legal_count;
     int avoidance_applied;
@@ -2950,6 +2959,7 @@ search_weighted_native(
         }
         if (legal_count > 0) {
             avoidance_applied = exclude_root_move(legal_moves, &legal_count, avoid_move);
+            root.key = tt_key_for_root(board, player, root.root_remaining_game_moves, avoidance_applied);
 #ifndef ABALONE_SINGLE_THREADED
             {
                 int worker_count = resolve_root_worker_count_with_cpu_count(legal_count, hardware_thread_count());
