@@ -31,7 +31,7 @@ UNIT_WEIGHTS = [tuple(float(i == j) for i in FEATURE_ORDER) for j in FEATURE_ORD
 def samples(job):
     args, layout, seed, anchor = job
     game = run_game_session(
-        args.agent, args.agent, args.depth, layout, 0, args.max_moves, seed,
+        args.agent, args.agent, args.depth, layout, args.move_time_s, args.max_moves, seed,
         agent_weight_overrides={args.agent: anchor},
     )
     scores = [entry["search"]["score"] * (1 if entry["player"] == BLACK else -1)
@@ -41,7 +41,8 @@ def samples(job):
     # random openings, positions close to adjudication and forced wins.
     for ply in range(3, len(scores) - 10):
         left, right = scores[ply:ply + 2]
-        if max(abs(left), abs(right)) >= TERMINAL_SCORE:
+        if max(abs(left), abs(right)) >= TERMINAL_SCORE or any(
+                not entry["search"]["completed_depth"] for entry in game.move_history[ply:ply + 2]):
             continue
         board = game.move_history[ply]["snapshot"]
         features = [evaluate_weighted(board, BLACK, unit) for unit in UNIT_WEIGHTS]
@@ -92,7 +93,7 @@ def validate(job):
     game = GameSession(config=GameConfig(
         mode=MODE_HVA, human_side=BLACK, board_layout=layout, ai_depth=args.depth, max_moves=args.max_moves,
         black_ai_id=args.agent, white_ai_id=args.agent,
-        player1_time_per_turn_s=0, player2_time_per_turn_s=0,
+        player1_time_per_turn_s=args.move_time_s, player2_time_per_turn_s=args.move_time_s,
     ))
     game.reset()
     result = game.apply_human_move({
@@ -116,7 +117,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--agent", default="tournament-belgian-3")
     parser.add_argument("--weights", type=Path, help="Optional starting weights as a JSON object")
-    parser.add_argument("--depth", type=int, help="Fixed depth for training and validation (default preset)")
+    parser.add_argument("--depth", type=int, help="Depth cap for training and validation (default preset)")
+    parser.add_argument("--move-time-s", type=int, default=0,
+                        help="Seconds per move, or 0 for fixed depth. Set a time limit for deep searches.")
+    parser.add_argument("--workers", type=int, default=1, help="Native search workers per game")
     parser.add_argument("--max-moves", type=int, default=80)
     parser.add_argument("--seed", type=int, default=131)
     parser.add_argument("--validation-seed", type=int, default=1901)
@@ -131,8 +135,10 @@ def main():
         parser.error(str(exc))
     if args.depth is None:
         args.depth = agent.default_depth
-    if min(args.depth, args.jobs, args.games_per_layout) < 1 or args.max_moves < 14:
-        parser.error("Use positive depth, games and jobs, and at least 14 plies.")
+    if min(args.depth, args.jobs, args.workers, args.games_per_layout) < 1 or args.max_moves < 14:
+        parser.error("Use positive depth, games, workers and jobs, and at least 14 plies.")
+    if not 0 <= args.move_time_s <= (2**31 - 1) // 1000:
+        parser.error("Supply a nonnegative time limit that fits in signed 32-bit milliseconds.")
     if args.validation_pairs < 0 or not 0 < args.mix <= 1:
         parser.error("Use nonnegative validation pairs and a mix in (0, 1].")
     try:
@@ -140,7 +146,7 @@ def main():
     except ImportError:
         parser.error("Install NumPy and SciPy for this offline fit.")
     preflight_or_exit()
-    os.environ[ROOT_THREADS_ENV] = "1"
+    os.environ[ROOT_THREADS_ENV] = str(args.workers)
     anchor = get_agent_weights(args.agent)
     if args.weights:
         try:
@@ -172,7 +178,8 @@ def main():
             outcomes = list(pool.map(validate, matches))
             results[layout] = {key: outcomes.count(key) for key in ("win", "draw", "loss")}
             print(layout, results[layout], file=sys.stderr, flush=True)
-    print(json.dumps({"agent": args.agent, "depth": args.depth, "samples": len(rows), "anchor": anchor,
+    print(json.dumps({"agent": args.agent, "depth": args.depth, "move_time_s": args.move_time_s,
+                      "workers": args.workers, "samples": len(rows), "anchor": anchor,
                       "candidate": candidate, "validation": results}, indent=2, allow_nan=False))
 
 

@@ -195,18 +195,18 @@ PRESET_AGENTS: List[AgentDefinition] = [
         default_depth=11,
         tie_break="lexicographic",
         max_quiescence_depth=9,
-        # Blended with a fit to depth-11 self-play. On held-out starts across
-        # all three layouts this scored 93 wins, 51 draws and 48 losses.
+        # Two rounds of fitting to depth-11 and deeper timed games. Keep the
+        # material unit fixed so the search margins retain their scale.
         weights={
-            "center": 683.0,
-            "cluster": 169.0,
-            "cohesion": 395.0,
-            "edge_pressure": 149.0,
-            "formation": 128.0,
+            "center": 685.0,
+            "cluster": 681.0,
+            "cohesion": 468.0,
+            "edge_pressure": 164.0,
+            "formation": 82.0,
             "marble": 42225.031,
-            "mobility": 179.0,
-            "push": 241.0,
-            "stability": 63.0,
+            "mobility": 281.0,
+            "push": 466.0,
+            "stability": 163.0,
         },
     ),
     _build_preset(
