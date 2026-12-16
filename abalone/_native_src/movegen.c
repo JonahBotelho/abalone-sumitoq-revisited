@@ -7,13 +7,13 @@ can_move_inline(const BoardState *board, const NativeMove *move, int opponent)
 {
     uint8_t ahead = g_neighbors[move->leading][move->dir_idx];
     int pushed = 0;
-    while (ahead != INVALID_INDEX && board->cells[ahead] == opponent) {
+    while (ahead != INVALID_INDEX && has_marble(board, opponent, ahead)) {
         if (++pushed >= move->count) {
             return 0;
         }
         ahead = g_neighbors[ahead][move->dir_idx];
     }
-    return ahead == INVALID_INDEX || board->cells[ahead] == EMPTY;
+    return ahead == INVALID_INDEX || ((board->bits[BLACK] | board->bits[WHITE]) & bit_for(ahead)) == 0;
 }
 
 static int
@@ -22,7 +22,7 @@ list_marbles(const BoardState *board, int player, uint8_t *marbles)
     int cell;
     int count = 0;
     for (cell = 0; cell < CELL_COUNT; ++cell) {
-        if (board->cells[cell] == player) {
+        if (has_marble(board, player, (uint8_t) cell)) {
             marbles[count++] = (uint8_t) cell;
         }
     }
@@ -56,7 +56,7 @@ generate_legal_moves_native(const BoardState *board, int player, NativeMove *mov
             uint8_t dir = REFERENCE_DIRS[direction];
             int length;
             for (length = 0; length < 3; ++length) {
-                uint16_t id = g_inline_ids[start][dir][length];
+                uint16_t id = g_inline_ids[dir][length][g_bit_index[start]];
                 const MoveEffect *effect = &g_move_catalog[id];
                 if (id == 0 || (effect->sources & friendly) != effect->sources) {
                     break;
@@ -78,12 +78,12 @@ generate_legal_moves_native(const BoardState *board, int player, NativeMove *mov
             for (length = 0; length < 2; ++length) {
                 int direction;
                 end = g_neighbors[end][axis_dir];
-                if (end == INVALID_INDEX || board->cells[end] != player) {
+                if (end == INVALID_INDEX || !has_marble(board, player, end)) {
                     break;
                 }
                 for (direction = 0; direction < DIR_COUNT; ++direction) {
                     uint8_t dir = REFERENCE_DIRS[direction];
-                    uint16_t id = g_broadside_ids[start][axis][length][dir];
+                    uint16_t id = g_broadside_ids[axis][dir][length][g_bit_index[start]];
                     const MoveEffect *effect = &g_move_catalog[id];
                     if (id != 0 && (effect->destinations & occupied) == 0 &&
                             !append_move(&effect->move, moves, &move_count)) {
@@ -99,24 +99,45 @@ generate_legal_moves_native(const BoardState *board, int player, NativeMove *mov
 #define BOARD_BITS ((1ULL << CELL_COUNT) - 1ULL)
 
 static int
-emit_moves(uint64_t starts, const uint16_t *ids, size_t stride, NativeMove *moves, int count)
+emit_moves(uint64_t starts, const uint16_t *ids, uint64_t *moves, int count)
 {
     while (starts != 0) {
-        uint8_t cell = g_cell_index[first_set_bit(starts)];
+        unsigned int bit = first_set_bit(starts);
         starts &= starts - 1;
         if (count == MAX_MOVES) {
             return -1;
         }
-        moves[count++] = g_move_catalog[ids[(size_t) cell * stride]].move;
+        moves[count++] = g_order_tail[ids[bit]];
     }
     return count;
 }
 
+/* Work backwards from a free exit. For a push the exit may be off the board.
+ * Extending a legal pair by one marble also covers all one-enemy triple pushes.
+ * Only a triple can push a second enemy. */
+static HOT_INLINE int
+emit_inline_moves(uint64_t friendly, uint64_t enemy, uint64_t singles, uint8_t dir,
+                  uint64_t *moves, int count)
+{
+    uint8_t back = dir ^ 1;
+    uint64_t exposed = enemy & ~shift_bits(friendly | enemy, back);
+    uint64_t one = shift_bits(exposed, back);
+    uint64_t two = shift_bits(enemy & one, back);
+    uint64_t doubles = friendly & shift_bits(singles | (friendly & one), back);
+    uint64_t pair_behind_two = friendly & shift_bits(friendly & two, back);
+    uint64_t trebles = friendly & shift_bits(doubles | pair_behind_two, back);
+    if ((count = emit_moves(singles, g_inline_ids[dir][0], moves, count)) < 0 ||
+            (count = emit_moves(doubles, g_inline_ids[dir][1], moves, count)) < 0) {
+        return -1;
+    }
+    return emit_moves(trebles, g_inline_ids[dir][2], moves, count);
+}
+
 /* The same moves as generate_legal_moves_native, found with whole-board masks per direction
  * and length. The list order differs; search ranks moves by unique keys, so it does not care.
- * A mask bit marks a group's first marble; r(x) moves each bit one step against the move. */
+ * A mask bit marks the first marble of the moving group. */
 int
-generate_search_moves_native(const BoardState *board, int player, NativeMove *moves)
+generate_search_moves_native(const BoardState *board, int player, uint64_t *moves)
 {
     int opponent = player == BLACK ? WHITE : BLACK;
     uint64_t friendly = board->bits[player];
@@ -126,33 +147,12 @@ generate_search_moves_native(const BoardState *board, int player, NativeMove *mo
     int count = 0;
     uint8_t dir;
     int axis;
+    uint64_t singles[DIR_COUNT];
 
     for (dir = 0; dir < DIR_COUNT; ++dir) {
-        uint8_t back = OPPOSITE_DIR[dir];
-        /* fK, eK, oK, cK: the cell K steps ahead is friendly, empty, enemy, occupied. */
-        uint64_t f1 = shift_bits(friendly, back);
-        uint64_t f2 = shift_bits(f1, back);
-        uint64_t e1 = shift_bits(empty, back);
-        uint64_t e2 = shift_bits(e1, back);
-        uint64_t e3 = shift_bits(e2, back);
-        uint64_t o1 = shift_bits(enemy, back);
-        uint64_t o2 = shift_bits(o1, back);
-        uint64_t o3 = shift_bits(o2, back);
-        uint64_t o4 = shift_bits(o3, back);
-        uint64_t c3 = shift_bits(shift_bits(shift_bits(occupied, back), back), back);
-        uint64_t c4 = shift_bits(c3, back);
-        uint64_t c5 = shift_bits(c4, back);
-        uint64_t pairs = friendly & f1;
-        uint64_t triples = pairs & f2;
-        /* An off-board cell is never occupied, so ~cK also admits a push off the edge. */
-        uint64_t singles = friendly & e1;
-        uint64_t doubles = pairs & (e2 | (o2 & ~c3));
-        uint64_t trebles = triples & (e3 | (o3 & ~c4) | (o3 & o4 & ~c5));
-        const uint16_t *ids = &g_inline_ids[0][dir][0];
-        size_t stride = DIR_COUNT * 3;
-        if ((count = emit_moves(singles, ids, stride, moves, count)) < 0 ||
-                (count = emit_moves(doubles, ids + 1, stride, moves, count)) < 0 ||
-                (count = emit_moves(trebles, ids + 2, stride, moves, count)) < 0) {
+        singles[dir] = friendly & shift_bits(empty, dir ^ 1);
+        count = emit_inline_moves(friendly, enemy, singles[dir], dir, moves, count);
+        if (count < 0) {
             return -1;
         }
     }
@@ -160,21 +160,16 @@ generate_search_moves_native(const BoardState *board, int player, NativeMove *mo
     for (axis = 0; axis < 3; ++axis) {
         uint8_t along = POSITIVE_DIRS[axis];
         uint8_t along_back = OPPOSITE_DIR[along];
-        uint64_t pairs = friendly & shift_bits(friendly, along_back);
         for (dir = 0; dir < DIR_COUNT; ++dir) {
-            uint64_t clear;
             uint64_t pair_moves;
             uint64_t triple_moves;
-            const uint16_t *ids = &g_broadside_ids[0][axis][0][dir];
-            size_t stride = 3 * 2 * DIR_COUNT;
             if (dir == along || dir == along_back) {
                 continue;
             }
-            clear = shift_bits(empty, OPPOSITE_DIR[dir]);
-            pair_moves = pairs & clear & shift_bits(clear, along_back);
+            pair_moves = singles[dir] & shift_bits(singles[dir], along_back);
             triple_moves = pair_moves & shift_bits(pair_moves, along_back);
-            if ((count = emit_moves(pair_moves, ids, stride, moves, count)) < 0 ||
-                    (count = emit_moves(triple_moves, ids + DIR_COUNT, stride, moves, count)) < 0) {
+            if ((count = emit_moves(pair_moves, g_broadside_ids[axis][dir][0], moves, count)) < 0 ||
+                    (count = emit_moves(triple_moves, g_broadside_ids[axis][dir][1], moves, count)) < 0) {
                 return -1;
             }
         }
@@ -185,57 +180,22 @@ generate_search_moves_native(const BoardState *board, int player, NativeMove *mo
 /* Legal inline pushes, found with the same masks as generate_search_moves_native. Quiescence
  * ranks them by unique keys, so the list order does not matter. */
 int
-generate_push_moves_native(const BoardState *board, int player, NativeMove *moves)
+generate_push_moves_native(const BoardState *board, int player, uint64_t *moves)
 {
     int opponent = player == BLACK ? WHITE : BLACK;
     uint64_t friendly = board->bits[player];
     uint64_t enemy = board->bits[opponent];
-    uint64_t occupied = friendly | enemy;
     int count = 0;
-    uint8_t dir;
-    for (dir = 0; dir < DIR_COUNT; ++dir) {
-        uint8_t back = OPPOSITE_DIR[dir];
-        uint64_t pairs = friendly & shift_bits(friendly, back);
-        uint64_t o2;
-        uint64_t o3;
-        uint64_t c3;
-        uint64_t c4;
-        uint64_t doubles;
-        uint64_t trebles;
-        const uint16_t *ids;
-        if (pairs == 0) {
-            continue;
-        }
-        o2 = shift_bits(shift_bits(enemy, back), back);
-        if (o2 == 0) {
-            continue;
-        }
-        o3 = shift_bits(o2, back);
-        c3 = shift_bits(shift_bits(shift_bits(occupied, back), back), back);
-        c4 = shift_bits(c3, back);
-        doubles = pairs & o2 & ~c3;
-        trebles = pairs & shift_bits(pairs, back) & o3 &
-            (~c4 | (shift_bits(o3, back) & ~shift_bits(c4, back)));
-        ids = &g_inline_ids[0][dir][0];
-        if ((count = emit_moves(doubles, ids + 1, DIR_COUNT * 3, moves, count)) < 0 ||
-                (count = emit_moves(trebles, ids + 2, DIR_COUNT * 3, moves, count)) < 0) {
-            return -1;
-        }
+    /* Constant directions let both native and Wasm builds fold the bit shifts. */
+    if ((count = emit_inline_moves(friendly, enemy, 0, 0, moves, count)) < 0 ||
+            (count = emit_inline_moves(friendly, enemy, 0, 1, moves, count)) < 0 ||
+            (count = emit_inline_moves(friendly, enemy, 0, 2, moves, count)) < 0 ||
+            (count = emit_inline_moves(friendly, enemy, 0, 3, moves, count)) < 0 ||
+            (count = emit_inline_moves(friendly, enemy, 0, 4, moves, count)) < 0 ||
+            (count = emit_inline_moves(friendly, enemy, 0, 5, moves, count)) < 0) {
+        return -1;
     }
     return count;
-}
-
-/* Reports whether a move begins by pushing an opposing marble inline. */
-static int
-is_push_move(const BoardState *board, int player, const NativeMove *move)
-{
-    int opponent = player == BLACK ? WHITE : BLACK;
-    uint8_t ahead;
-    if (!move->is_inline || move->count < 2) {
-        return 0;
-    }
-    ahead = g_neighbors[move->leading][move->dir_idx];
-    return ahead != INVALID_INDEX && board->cells[ahead] == (uint8_t) opponent;
 }
 
 /* Validates a cached catalog move without enumerating the other legal moves. */
@@ -263,48 +223,22 @@ compare_order_keys(const void *left, const void *right)
     return (a > b) - (a < b);
 }
 
-/* Builds unique sort keys: priority, history rank, stable move order, then list index. */
-static void
-build_order_keys(
-    const BoardState *board,
-    int player,
-    const NativeMove *moves,
-    int count,
-    const NativeMove *tt_move,
-    const NativeMove *killer_move,
-    const int16_t *history,
-    uint64_t *keys
-)
+/* Rank legal moves by hint, killer, push, then quiet. Only a legal inline
+ * push can have an enemy in its destination mask. Preserve this grouping:
+ * minimax may stop at the first pruned quiet move. */
+static inline uint64_t
+ranked_key(uint64_t tail, uint64_t enemy, uint16_t hint, uint16_t killer, const int16_t *history)
 {
-    int index;
-    for (index = 0; index < count; ++index) {
-        const NativeMove *move = &moves[index];
-        unsigned int priority;
-        int rank = 0;
-        uint64_t key;
-
-        if (tt_move->id != 0 && move->id == tt_move->id) {
-            priority = 0;
-        } else if (killer_move->id != 0 && move->id == killer_move->id) {
-            priority = 1;
-        } else {
-            priority = is_push_move(board, player, move) ? 2 : 3;
-        }
-        if (history != NULL) {
-            rank = history[move->id] + 24 * g_move_catalog[move->id].center_gain;
-        }
-        key = (uint64_t) priority;
-        key = (key << 13) | (unsigned int) (4096 - rank);
-        key = (key << 2) | (3U - move->count);
-        key = (key << 8) | move->order_pos1;
-        key = (key << 1) | move->order_inline_flag;
-        key = (key << 8) | move->order_pos2;
-        key = (key << 3) | move->order_dir_rank;
-        keys[index] = (key << 8) | (unsigned int) index;
-    }
+    uint16_t id = (uint16_t) (tail & MOVE_ID_MASK);
+    const MoveEffect *effect = &g_move_catalog[id];
+    unsigned int priority = id == hint ? 0 : id == killer ? 1 :
+        (effect->destinations & enemy) ? 2 : 3;
+    int rank = history == NULL ? 0 : history[id] + 24 * effect->center_gain;
+    uint64_t head = (priority << 13) | (unsigned int) (4096 - rank);
+    return (head << MOVE_KEY_BITS) | tail;
 }
 
-/* Sorts using the stable move order and an optional history rank. */
+/* Root searches need the entire ordered list. */
 void
 order_moves(
     const BoardState *board,
@@ -317,69 +251,60 @@ order_moves(
 )
 {
     uint64_t keys[MAX_MOVES];
-    NativeMove ordered[MAX_MOVES];
+    uint64_t enemy = board->bits[player == BLACK ? WHITE : BLACK];
     int index;
-    build_order_keys(board, player, moves, count, tt_move, killer_move, history, keys);
+    for (index = 0; index < count; ++index) {
+        keys[index] = ranked_key(g_order_tail[moves[index].id], enemy, tt_move->id, killer_move->id, history);
+    }
     qsort(keys, (size_t) count, sizeof(keys[0]), compare_order_keys);
     for (index = 0; index < count; ++index) {
-        ordered[index] = moves[keys[index] & 255];
+        moves[index] = g_move_catalog[keys[index] & MOVE_ID_MASK].move;
     }
-    memcpy(moves, ordered, sizeof(*moves) * (size_t) count);
 }
 
 void
-move_order_init(
-    MoveOrder *order,
-    const BoardState *board,
-    int player,
-    const NativeMove *moves,
-    int count,
-    const NativeMove *tt_move,
-    const NativeMove *killer_move,
-    const int16_t *history
-)
+move_order_init(MoveOrder *order, const BoardState *board, int player, int count,
+                const NativeMove *tt_move, const NativeMove *killer_move, const int16_t *history)
 {
-    build_order_keys(board, player, moves, count, tt_move, killer_move, history, order->keys);
+    uint64_t enemy = board->bits[player == BLACK ? WHITE : BLACK];
+    int index;
+    for (index = 0; index < count; ++index) {
+        order->keys[index] = ranked_key(order->keys[index], enemy, tt_move->id, killer_move->id, history);
+    }
     order->count = count;
     order->next = 0;
-    order->sorted = 0;
 }
 
-/* Keys are unique, so picking minimums and sorting the tail give the order_moves sequence. */
-int
-move_order_next(MoveOrder *order)
+/* All tactical moves have equal priority except a possible table hint.
+ * A bare ID sorts before every full key (the two positions always differ). */
+void
+push_order_init(MoveOrder *order, int count, uint16_t hint)
 {
-    if (order->next >= order->count) {
-        return -1;
-    }
-    if (!order->sorted) {
-        if (order->next < MOVE_ORDER_PICKS) {
-            int best = order->next;
-            int index;
-            uint64_t key;
-            for (index = order->next + 1; index < order->count; ++index) {
-                if (order->keys[index] < order->keys[best]) {
-                    best = index;
-                }
+    if (hint != 0) {
+        int index;
+        for (index = 0; index < count; ++index) {
+            if ((order->keys[index] & MOVE_ID_MASK) == hint) {
+                order->keys[index] = hint;
+                break;
             }
-            key = order->keys[best];
-            order->keys[best] = order->keys[order->next];
-            order->keys[order->next] = key;
-        } else {
-            /* Tails are short; an inlined insertion sort beats qsort and its callbacks. */
-            uint64_t *keys = order->keys;
-            int index;
-            for (index = order->next + 1; index < order->count; ++index) {
-                uint64_t key = keys[index];
-                int slot = index;
-                while (slot > order->next && keys[slot - 1] > key) {
-                    keys[slot] = keys[slot - 1];
-                    --slot;
-                }
-                keys[slot] = key;
-            }
-            order->sorted = 1;
         }
     }
-    return (int) (order->keys[order->next++] & 255);
+    order->count = count;
+    order->next = 0;
+}
+
+/* Pick only as many moves as the search actually visits. */
+const NativeMove *
+move_order_next(MoveOrder *order)
+{
+    int best = order->next;
+    uint64_t key = order->keys[best];
+    int index;
+    for (index = best + 1; index < order->count; ++index) {
+        uint64_t next = order->keys[index];
+        best = next < key ? index : best;
+        key = next < key ? next : key;
+    }
+    order->keys[best] = order->keys[order->next++];
+    return &g_move_catalog[key & MOVE_ID_MASK].move;
 }

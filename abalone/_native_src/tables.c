@@ -22,39 +22,56 @@ uint8_t g_rows[CELL_COUNT];
 uint8_t g_cols[CELL_COUNT];
 uint8_t g_neighbors[CELL_COUNT][DIR_COUNT];
 uint8_t g_bit_index[CELL_COUNT];
-uint8_t g_cell_index[CELL_COUNT];
 uint64_t g_adj_masks[CELL_COUNT];
 uint8_t g_edge_risk[CELL_COUNT];
 uint8_t g_edge_pressure[CELL_COUNT];
 int8_t g_lmr_reductions[LMR_DEPTHS][LMR_MOVES];
+int8_t g_deep_lmr_reductions[LMR_DEPTHS][LMR_MOVES];
 /* LMR divisor 1.75 with one more ply in null-window probes, plus IIR from depth 5: depth 20
  * in 8-90 s on 20 threads instead of an estimated 9-11 minutes, and +38 Elo [+4, +73] over
  * 300 games at 0.3 s per move against the old rules. */
 /* Frontier pruning to depth 6 (RFP), 3 (futility) and 6 (LMP keeps 10 + 2 d^2 quiet moves):
  * +18 Elo [-9, +45] over 480 timed games and depth 18 1.24x sooner on 20 threads. */
 SearchParams g_search_params = {1.75, 3, 1, 2, 0, 6, 0.30, 3, 0.25, 6, 10.0, 2.0, 5};
+/* Deep clocked searches reduce late moves earlier and scale the null-move
+ * reduction with depth. The full quiescence budget stays in force. */
+const SearchParams g_deep_params = {1.25, 2, 2, 2, 4, 7, 0.25, 4, 0.20, 6, 7.0, 1.5, 4};
 
 /* With the default divisor no table entry sits within 4e-5 of a rounding edge, far above any
  * libm difference, so native and Wasm agree. Call only between searches. */
-void
-set_search_params(const SearchParams *params)
+static void
+init_reductions(int8_t reductions[LMR_DEPTHS][LMR_MOVES], double divisor)
 {
     int depth;
     int moves;
-    g_search_params = *params;
     for (depth = 1; depth < LMR_DEPTHS; ++depth) {
         for (moves = 1; moves < LMR_MOVES; ++moves) {
-            g_lmr_reductions[depth][moves] =
-                (int8_t) (0.5 + log((double) depth) * log((double) moves) / params->lmr_divisor);
+            reductions[depth][moves] =
+                (int8_t) (0.5 + log((double) depth) * log((double) moves) / divisor);
         }
     }
 }
+
+void
+set_search_params(const SearchParams *params)
+{
+    g_search_params = *params;
+    init_reductions(g_lmr_reductions, params->lmr_divisor);
+}
+
 uint64_t g_zobrist[CELL_COUNT][3];
 uint64_t g_side_zobrist[3];
+uint64_t g_budget_hash[BUDGET_HASH_SIZE];
 uint32_t g_cell_features[CELL_COUNT];
+uint32_t g_order_tail[MOVE_CATALOG_CAPACITY];
+#ifdef _MSC_VER
+__declspec(align(64))
+#else
+_Alignas(64)
+#endif
 MoveEffect g_move_catalog[MOVE_CATALOG_CAPACITY];
-uint16_t g_inline_ids[CELL_COUNT][DIR_COUNT][3];
-uint16_t g_broadside_ids[CELL_COUNT][3][2][DIR_COUNT];
+uint16_t g_inline_ids[DIR_COUNT][3][CELL_COUNT];
+uint16_t g_broadside_ids[3][DIR_COUNT][2][CELL_COUNT];
 
 #if defined(ABALONE_SINGLE_THREADED)
 static int g_tables_initialized = 0;
@@ -67,7 +84,7 @@ static pthread_once_t g_tables_once = PTHREAD_ONCE_INIT;
 #ifdef _WIN32
 static LARGE_INTEGER g_timer_frequency;
 #if defined(_MSC_VER) && defined(_M_X64)
-static int g_has_popcnt;
+int g_has_popcnt;
 #endif
 #endif
 
@@ -99,14 +116,19 @@ catalog_move(uint16_t id, const uint8_t *group, int count, uint8_t dir)
     canonicalize_indices(canonical, count);
     build_move(canonical, count, dir, &effect->move);
     effect->move.id = id;
+    effect->front = g_neighbors[effect->move.leading][dir];
+    /* Descending length, then the same fields as compare_ordering_key_tail. */
+    g_order_tail[id] = ((((3U - count) << 16) |
+        ((uint32_t) effect->move.order_pos1 << 10) |
+        ((uint32_t) effect->move.order_inline_flag << 9) |
+        ((uint32_t) effect->move.order_pos2 << 3) | effect->move.order_dir_rank) << MOVE_ID_BITS) | id;
     for (index = 0; index < count; ++index) {
         uint8_t source = canonical[index];
         uint8_t destination = g_neighbors[source][dir];
         effect->sources |= bit_for(source);
         effect->destinations |= bit_for(destination);
-        effect->destination_indices[index] = destination;
-        effect->hash_delta[BLACK] ^= g_zobrist[source][BLACK] ^ g_zobrist[destination][BLACK];
-        effect->hash_delta[WHITE] ^= g_zobrist[source][WHITE] ^ g_zobrist[destination][WHITE];
+        effect->hash_delta[BLACK - 1] ^= g_zobrist[source][BLACK] ^ g_zobrist[destination][BLACK];
+        effect->hash_delta[WHITE - 1] ^= g_zobrist[source][WHITE] ^ g_zobrist[destination][WHITE];
         effect->feature_delta += g_cell_features[destination] - g_cell_features[source];
         effect->center_gain += (int) (g_cell_features[source] >> FEATURE_CENTER_SHIFT) -
             (int) (g_cell_features[destination] >> FEATURE_CENTER_SHIFT);
@@ -130,7 +152,7 @@ init_move_catalog(void)
                 if (next == INVALID_INDEX) {
                     break;
                 }
-                g_inline_ids[cell][dir][count - 1] = catalog_move(next_id++, group, count, dir);
+                g_inline_ids[dir][count - 1][g_bit_index[cell]] = catalog_move(next_id++, group, count, dir);
                 if (count < 3) {
                     group[count] = next;
                 }
@@ -150,7 +172,7 @@ init_move_catalog(void)
                         continue;
                     }
                     id = catalog_move(next_id, group, count, dir);
-                    g_broadside_ids[cell][axis][count - 2][dir] = id;
+                    g_broadside_ids[axis][dir][count - 2][g_bit_index[cell]] = id;
                     next_id += id != 0;
                 }
             }
@@ -174,9 +196,9 @@ init_tables_impl(void)
         int start_col = board_row <= 4 ? 1 : board_row - 3;
         int end_col = board_row <= 4 ? 5 + board_row : 9;
         for (board_col = start_col; board_col <= end_col; ++board_col) {
-            uint8_t bit_index = (uint8_t) ((13 * board_row + board_col) % CELL_COUNT);
+            /* Rotate by one row so east/west moves never wrap at bit 60. */
+            uint8_t bit_index = (uint8_t) ((13 * board_row + board_col + 13) % CELL_COUNT);
             g_bit_index[cell_idx] = bit_index;
-            g_cell_index[bit_index] = (uint8_t) cell_idx;
             g_rows[cell_idx] = (uint8_t) board_row;
             g_cols[cell_idx] = (uint8_t) board_col;
             g_pos_index[board_row][board_col] = (int8_t) cell_idx;
@@ -239,7 +261,11 @@ init_tables_impl(void)
     g_side_zobrist[BLACK] = next_splitmix64(&seed);
     g_side_zobrist[WHITE] = next_splitmix64(&seed);
 
+    for (cell_idx = 0; cell_idx < BUDGET_HASH_SIZE; ++cell_idx) {
+        g_budget_hash[cell_idx] = mix_hash64((uint64_t) cell_idx + 2ULL);
+    }
     set_search_params(&g_search_params);
+    init_reductions(g_deep_lmr_reductions, g_deep_params.lmr_divisor);
 
     /* shift_bits uses hard-coded masks; they must match the geometry built above. */
     if (memcmp(shift_sources, SHIFT_SOURCES, sizeof(shift_sources)) != 0) {
@@ -257,22 +283,6 @@ init_tables_impl(void)
     }
 #endif
 #endif
-}
-
-int
-popcount_bits(uint64_t bits)
-{
-#if defined(_MSC_VER) && defined(_M_X64)
-    if (g_has_popcnt) {
-        return (int) __popcnt64(bits);
-    }
-#elif defined(__GNUC__) || defined(__clang__)
-    return __builtin_popcountll(bits);
-#endif
-    bits -= (bits >> 1) & 0x5555555555555555ULL;
-    bits = (bits & 0x3333333333333333ULL) + ((bits >> 2) & 0x3333333333333333ULL);
-    bits = (bits + (bits >> 4)) & 0x0F0F0F0F0F0F0F0FULL;
-    return (int) ((bits * 0x0101010101010101ULL) >> 56);
 }
 
 #if defined(_WIN32) && !defined(ABALONE_SINGLE_THREADED)
@@ -546,35 +556,25 @@ board_init(BoardState *board, const uint8_t *cells, int black_score, int white_s
         if (cell > WHITE) {
             return 0;
         }
-        board_set_cell(board, (uint8_t) cell_idx, cell);
+        if (cell != EMPTY) {
+            board->bits[cell] |= bit_for((uint8_t) cell_idx);
+            board->zhash ^= g_zobrist[cell_idx][cell];
+            board->feature_totals[cell] += g_cell_features[cell_idx];
+            board->counts[cell] += 1;
+        }
     }
     board_update_winner(board, BLACK);
     board_update_winner(board, WHITE);
     return 1;
 }
 
-/* Updates a single board cell while keeping bitboards and hashes in sync. */
+/* Materialize the flat board only at an API boundary or for debug assertions. */
 void
-board_set_cell(BoardState *board, uint8_t idx, uint8_t color)
+board_cells(const BoardState *board, uint8_t *cells)
 {
-    uint8_t old_color = board->cells[idx];
-    if (old_color == color) {
-        return;
-    }
-
-    if (old_color == BLACK || old_color == WHITE) {
-        board->bits[old_color] &= ~bit_for(idx);
-        board->zhash ^= g_zobrist[idx][old_color];
-        board->feature_totals[old_color] -= g_cell_features[idx];
-        board->counts[old_color] -= 1;
-    }
-
-    board->cells[idx] = color;
-
-    if (color == BLACK || color == WHITE) {
-        board->bits[color] |= bit_for(idx);
-        board->zhash ^= g_zobrist[idx][color];
-        board->feature_totals[color] += g_cell_features[idx];
-        board->counts[color] += 1;
+    uint8_t cell;
+    for (cell = 0; cell < CELL_COUNT; ++cell) {
+        cells[cell] = has_marble(board, BLACK, cell) ? BLACK :
+            has_marble(board, WHITE, cell) ? WHITE : EMPTY;
     }
 }

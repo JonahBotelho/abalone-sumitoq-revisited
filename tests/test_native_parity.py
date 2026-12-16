@@ -1,7 +1,11 @@
+import json
+import os
+from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 from abalone import native
-from abalone.ai.heuristics import DEFAULT_WEIGHTS, evaluate_with_weights
+from abalone.ai.heuristics import DEFAULT_WEIGHTS, FEATURE_ORDER, evaluate_with_weights
 from abalone.ai.minimax import search_best_move
 from abalone.ai.types import AgentConfig
 from abalone.game.board import BLACK, WHITE, Board, str_to_pos
@@ -115,6 +119,30 @@ EXPECTED_SEARCHES = {
 
 @unittest.skipUnless(native.is_available(), "native extension not built")
 class NativeRegressionTests(unittest.TestCase):
+    @patch.dict(os.environ, {"ABALONE_NATIVE_ROOT_THREADS": "1"})
+    def test_fixed_search_preserves_order_and_evaluation_on_all_layouts(self):
+        # Freeze the pre-optimization vector so future preset tuning cannot
+        # change the reference search. This exercises the selective path.
+        path = Path(__file__).parent / "fixtures" / "tournament-belgian-3-baseline.json"
+        baseline = json.loads(path.read_text(encoding="utf-8"))
+        weights = [baseline[name] for name in FEATURE_ORDER]
+        for layout, notation, score in (
+            ("standard", "2:b5d5", 5240.460),
+            ("belgian_daisy", "3:a1d4", 5040.951),
+            ("german_daisy", "3:g9g6", 5160.089),
+        ):
+            with self.subTest(layout=layout):
+                board = Board()
+                board.setup_layout(layout)
+                result = native.search_weighted(
+                    board, BLACK, weights, depth=8, max_quiescence_depth=9,
+                    time_budget_ms=None, remaining_game_moves=80, tie_break="lexicographic",
+                    avoid_move=None, root_candidate_limit=0,
+                )
+                self.assertEqual(result["move"].to_notation(), notation)
+                self.assertAlmostEqual(result["score"], score, places=6)
+                self.assertEqual(result["completed_depth"], 8)
+
     def test_three_on_two_push_ejects_outer_marble(self):
         board = Board()
         board.clear()
