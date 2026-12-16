@@ -1720,6 +1720,25 @@ root_cutoff(const RootSearch *root, int candidate, int incumbent, double score)
 }
 
 #ifndef ABALONE_SINGLE_THREADED
+/* Root splitting isolates every root job, so deeper frontier pruning stops paying for itself:
+ * with it, depth 11 on four workers searched 25% more nodes at equal strength. Root-split
+ * contexts keep the original frontier limits; Lazy SMP and single-threaded search use the
+ * deeper ones. */
+static void
+use_root_split_frontier(SearchParams *params)
+{
+    if (params->rfp_depth > 3) {
+        params->rfp_depth = 3;
+    }
+    if (params->futility_depth > 2) {
+        params->futility_depth = 2;
+    }
+    if (params->lmp_depth > 3) {
+        params->lmp_depth = 3;
+    }
+    params->lmp_scale = 0.0;
+}
+
 /* Workers split a fixed TT budget, four full tables, so memory stays flat as workers grow. */
 static size_t
 worker_tt_limit(int worker_count)
@@ -1922,6 +1941,7 @@ root_search_worker_loop(RootSearchWorker *worker)
             }
         } else if (ready) {
             ctx->tt_seed = &pool->tt_seed_snapshot;
+            use_root_split_frontier(&ctx->params);
             drain_root_jobs(pool, ctx, 1);
         } else {
             root_mutex_lock(&pool->mutex);
@@ -2651,6 +2671,7 @@ search_weighted_native_threaded(
         goto cleanup;
     }
     ctx->fast_pruning = 1;
+    use_root_split_frontier(&ctx->params);
     pool->root = *root;
     pool->requested_depth = requested_depth;
     pool->deadline_at = deadline_at;

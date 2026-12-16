@@ -30,7 +30,9 @@ int8_t g_lmr_reductions[LMR_DEPTHS][LMR_MOVES];
 /* LMR divisor 1.75 with one more ply in null-window probes, plus IIR from depth 5: depth 20
  * in 8-90 s on 20 threads instead of an estimated 9-11 minutes, and +38 Elo [+4, +73] over
  * 300 games at 0.3 s per move against the old rules. */
-SearchParams g_search_params = {1.75, 3, 1, 2, 0, 3, 0.30, 2, 0.25, 3, 0.0, 0.0, 5};
+/* Frontier pruning to depth 6 (RFP), 3 (futility) and 6 (LMP keeps 10 + 2 d^2 quiet moves):
+ * +18 Elo [-9, +45] over 480 timed games and depth 18 1.24x sooner on 20 threads. */
+SearchParams g_search_params = {1.75, 3, 1, 2, 0, 6, 0.30, 3, 0.25, 6, 10.0, 2.0, 5};
 
 /* With the default divisor no table entry sits within 4e-5 of a rounding edge, far above any
  * libm difference, so native and Wasm agree. Call only between searches. */
