@@ -154,6 +154,8 @@ marble 50000.000->50284.038 (+284.038, x1.006)
 
 ### Testing a search change on all three layouts
 
+Run `python scripts/benchmark_native.py check-core` after editing the C core. This builds a temporary executable with assertions enabled using the local compiler and setuptools. It checks both sides of 50,000 seeded boards, comparing move hints with the full legal list, search and push ordering with the public move sorter, and incremental board updates with explicit cell shifts. It also checks the rebuilt position hash and feature totals. No installed native extension is required for this command.
+
 Keep a copy of the original extension before editing the engine. The paths here assume you built it with `python setup.py build_ext --build-lib build/before` and rebuilt the candidate in place. Use a fresh build directory or pass `--force` when changing headers.
 
 Run two tests to separate computation speed from the evaluation and pruning changes.

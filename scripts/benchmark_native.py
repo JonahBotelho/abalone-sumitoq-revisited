@@ -12,6 +12,7 @@ import random
 from statistics import geometric_mean, median
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 from time import perf_counter
 import unittest
 
@@ -24,6 +25,25 @@ PRESETS = {
     "belgian_daisy": "tournament-belgian-1",
     "german_daisy": "tournament-german-1",
 }
+
+
+def check_core():
+    """Exercise the shared C code with debug checks, independently of the installed extension."""
+    from setuptools._distutils.ccompiler import new_compiler
+
+    compiler = new_compiler()
+    msvc = compiler.compiler_type == "msvc"
+    core = REPO_ROOT / "abalone" / "_native_src"
+    sources = [core / name for name in ("tables.c", "movegen.c", "eval.c", "search.c")]
+    sources.append(REPO_ROOT / "tests" / "native_invariants.c")
+    with TemporaryDirectory(prefix="abalone-check-") as temp:
+        objects = compiler.compile(
+            [str(path) for path in sources], output_dir=temp, include_dirs=[str(core)],
+            extra_postargs=["/O2", "/UNDEBUG", "/MD"] if msvc else ["-O2", "-UNDEBUG", "-pthread"],
+        )
+        binary = str(Path(temp) / "native_invariants")
+        compiler.link_executable(objects, binary, extra_postargs=[] if msvc else ["-pthread", "-lm"])
+        subprocess.run([compiler.executable_filename(binary)], check=True)
 
 
 def load_engine(build):
@@ -414,6 +434,7 @@ def main():
     parser.add_argument("--engine", type=Path, help="Native build directory, or bundle directory with --wasm")
     parser.add_argument("--workers", type=int, default=4, help="Native root worker setting (1 for serial)")
     commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("check-core", help="Compile and check 50,000 positions with C assertions enabled")
     corpus = commands.add_parser("corpus")
     corpus.add_argument("output", type=Path)
     parity = commands.add_parser("replay")
@@ -454,6 +475,9 @@ def main():
     tests.add_argument("--pattern", default="test*.py")
     args = parser.parse_args()
 
+    if args.command == "check-core":
+        check_core()
+        return 0
     if args.command in ("paired", "match") and args.pairs < 1:
         parser.error("--pairs must be positive")
     if args.command in ("paired", "time") and min(args.depths) < 1:
