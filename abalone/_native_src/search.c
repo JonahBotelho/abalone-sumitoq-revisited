@@ -58,6 +58,17 @@ typedef struct {
     int started;
 } RootSearchWorker;
 
+/* Finished helper depths, handed to the main thread so it never repeats a depth a helper
+ * already proved. jump interrupts the main thread when a helper reaches its depth. */
+typedef struct LazyShare {
+    RootMutex *mutex;
+    volatile int32_t jump;
+    int main_depth;
+    int best_depth;
+    uint16_t best_move_id;
+    double best_score;
+} LazyShare;
+
 struct RootSearchThreadPool {
     RootMutex mutex;
     RootCondition work_available;
@@ -94,6 +105,8 @@ struct RootSearchThreadPool {
     struct SharedTT *shared_tt;
     const NativeMove *lazy_moves;
     int lazy_count;
+    LazyShare lazy_share;
+    int lazy_share_on;
 };
 
 static RootSearchThreadPool g_root_pool;
@@ -546,6 +559,8 @@ tt_key_for_state(const BoardState *board, int to_move, int mode, int remaining_g
     }
     return key;
 }
+
+struct LazyShare;
 
 /* Lockless table shared by Lazy SMP threads. Each slot stores key ^ data0 ^ data1, so a read
  * that races a write fails the key check and counts as a miss. data1 packs depth (16 bits),
@@ -1810,9 +1825,9 @@ lazy_helper_search(RootSearchThreadPool *pool, int helper_index, SearchContext *
         return;
     }
     root.ordered_root = ordered;
-    for (depth = 1 + (helper_index & 1); depth <= pool->requested_depth; ++depth) {
-        const TTEntry *entry = ctx_tt_lookup(ctx, root_key);
-        NativeMove hint = entry != NULL ? g_move_catalog[entry->move_id].move : g_move_catalog[0].move;
+    for (depth = pool->lazy_share_on ? 1 : 1 + (helper_index & 1); depth <= pool->requested_depth; ++depth) {
+        const TTEntry *entry;
+        NativeMove hint;
         int best_index = -1;
         double score = 0.0;
         int status;
@@ -1820,6 +1835,19 @@ lazy_helper_search(RootSearchThreadPool *pool, int helper_index, SearchContext *
         if (search_signal_set(&pool->lazy_stop)) {
             break;
         }
+        if (pool->lazy_share_on) {
+            /* Stockfish's old skip pattern: helper k sits out alternating runs of depths, so
+             * the threads spread over several depths instead of crowding the same one. */
+            static const int SKIP_SIZE[20] = {1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 4, 4};
+            static const int SKIP_PHASE[20] = {0, 1, 0, 1, 2, 3, 0, 1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 5, 6, 7};
+            int slot = (helper_index + 1) % 20;
+            if (depth <= pool->lazy_share.best_depth ||
+                    (slot > 0 && ((depth + SKIP_PHASE[slot]) / SKIP_SIZE[slot]) % 2 != 0)) {
+                continue;
+            }
+        }
+        entry = ctx_tt_lookup(ctx, root_key);
+        hint = entry != NULL ? g_move_catalog[entry->move_id].move : g_move_catalog[0].move;
         memcpy(ordered, pool->lazy_moves, sizeof(NativeMove) * (size_t) pool->lazy_count);
         order_moves(root.board, root.player, ordered, pool->lazy_count, &hint, &g_move_catalog[0].move, NULL);
         status = prove_root_depth(&root, depth, pool->lazy_count, parity_scores[depth & 1], spread,
@@ -1830,6 +1858,19 @@ lazy_helper_search(RootSearchThreadPool *pool, int helper_index, SearchContext *
         if (status == 0) {
             parity_scores[depth & 1] = score;
             ctx_tt_store(ctx, root_key, depth, score, EXACT, &ordered[best_index]);
+            if (pool->lazy_share_on) {
+                LazyShare *share = &pool->lazy_share;
+                root_mutex_lock(share->mutex);
+                if (depth > share->best_depth) {
+                    share->best_depth = depth;
+                    share->best_move_id = ordered[best_index].id;
+                    share->best_score = score;
+                    if (depth >= share->main_depth) {
+                        set_search_signal(&share->jump, 1);
+                    }
+                }
+                root_mutex_unlock(share->mutex);
+            }
         }
     }
     free(ordered);
@@ -2448,7 +2489,7 @@ static int
 search_weighted_native_single_threaded_fast(
     const RootSearch *root, const double *weights, int requested_depth, double deadline_at,
     const NativeMove *legal_moves, int legal_count, int avoidance_applied,
-    SearchResultNative *out_result, struct SharedTT *shared_tt
+    SearchResultNative *out_result, struct SharedTT *shared_tt, struct LazyShare *share
 )
 {
     SearchContext *ctx = (SearchContext *) calloc(1, sizeof(SearchContext));
@@ -2461,6 +2502,7 @@ search_weighted_native_single_threaded_fast(
                                          root->root_remaining_game_moves);
     uint64_t total_nodes = 0;
     double iteration_seconds[ITERATION_TIME_SLOTS] = {0.0};
+    double share_clock = monotonic_seconds();
     int completed_depth = 0;
     int depth;
     int status = 0;
@@ -2476,10 +2518,43 @@ search_weighted_native_single_threaded_fast(
     ctx->fast_pruning = 1;
     ctx->shared_tt = shared_tt;
 
+#ifndef ABALONE_SINGLE_THREADED
+    if (share != NULL) {
+        ctx->stop_signal = &share->jump;
+    }
+#else
+    (void) share;
+#endif
     for (depth = 1; depth <= requested_depth; ++depth) {
         int best_index = -1;
         double score;
         double iteration_start;
+#ifndef ABALONE_SINGLE_THREADED
+        if (share != NULL) {
+            int taken = 0;
+            root_mutex_lock(share->mutex);
+            set_search_signal(&share->jump, 0);
+            share->main_depth = depth;
+            if (share->best_depth >= depth) {
+                taken = share->best_depth;
+                best_move = g_move_catalog[share->best_move_id].move;
+                best_score = share->best_score;
+            }
+            root_mutex_unlock(share->mutex);
+            if (taken > 0) {
+                /* A helper already proved this depth; take it and move past it. */
+                if (taken < ITERATION_TIME_SLOTS && deadline_at >= 0.0) {
+                    iteration_seconds[taken] = monotonic_seconds() - share_clock;
+                }
+                share_clock = monotonic_seconds();
+                status = 0;
+                completed_depth = taken;
+                parity_scores[taken & 1] = best_score;
+                depth = taken;
+                continue;
+            }
+        }
+#endif
         if (!next_depth_fits(iteration_seconds, depth, deadline_at)) {
             status = 1;
             break;
@@ -2491,6 +2566,14 @@ search_weighted_native_single_threaded_fast(
                     &g_move_catalog[0].move, NULL);
         status = prove_root_depth(root, depth, legal_count, parity_scores[depth & 1], spread,
                                   ctx, &total_nodes, &best_index, &score);
+#ifndef ABALONE_SINGLE_THREADED
+        if (status == 1 && share != NULL && (deadline_at < 0.0 || monotonic_seconds() < deadline_at)) {
+            /* Interrupted only because a helper finished this depth: go take its result. */
+            ctx->deadline_polls = 0;
+            --depth;
+            continue;
+        }
+#endif
         if (status != 0) {
             if (status == 1 && completed_depth == 0 && best_index >= 0) {
                 best_move = ordered_root[best_index];
@@ -2505,6 +2588,7 @@ search_weighted_native_single_threaded_fast(
         if (deadline_at >= 0.0 && depth < ITERATION_TIME_SLOTS) {
             iteration_seconds[depth] = monotonic_seconds() - iteration_start;
         }
+        share_clock = monotonic_seconds();
         if (!ctx_tt_store(ctx, root_key, depth, score, EXACT, &best_move)) {
             status = -1;
             goto cleanup;
@@ -2553,7 +2637,7 @@ search_weighted_native_threaded(
     int status = 0;
     if (pool == NULL) {
         return search_weighted_native_single_threaded_fast(root, weights, requested_depth,
-            deadline_at, legal_moves, legal_count, avoidance_applied, out_result, NULL);
+            deadline_at, legal_moves, legal_count, avoidance_applied, out_result, NULL, NULL);
     }
 
     ctx = (SearchContext *) calloc(1, sizeof(SearchContext));
@@ -2704,7 +2788,7 @@ search_weighted_native_lazy(
 
     if (pool == NULL) {
         return search_weighted_native_single_threaded_fast(root, weights, requested_depth,
-            deadline_at, legal_moves, legal_count, avoidance_applied, out_result, NULL);
+            deadline_at, legal_moves, legal_count, avoidance_applied, out_result, NULL, NULL);
     }
     if (pool->shared_tt == NULL) {
         pool->shared_tt = (SharedTT *) calloc(1, sizeof(SharedTT));
@@ -2712,7 +2796,7 @@ search_weighted_native_lazy(
     if (pool->shared_tt == NULL || !shared_tt_begin(pool->shared_tt)) {
         release_root_search_pool(pool);
         return search_weighted_native_single_threaded_fast(root, weights, requested_depth,
-            deadline_at, legal_moves, legal_count, avoidance_applied, out_result, NULL);
+            deadline_at, legal_moves, legal_count, avoidance_applied, out_result, NULL, NULL);
     }
 
     pool->root = *root;
@@ -2721,6 +2805,11 @@ search_weighted_native_lazy(
     pool->weights = weights;
     pool->lazy_moves = legal_moves;
     pool->lazy_count = legal_count;
+    pool->lazy_share_on = (g_search_features & SEARCH_LAZY_SHARE) != 0;
+    pool->lazy_share.mutex = &pool->mutex;
+    pool->lazy_share.main_depth = 1;
+    pool->lazy_share.best_depth = 0;
+    set_search_signal(&pool->lazy_share.jump, 0);
     ++pool->search_id;
     root_mutex_lock(&pool->mutex);
     pool->lazy_mode = 1;
@@ -2733,7 +2822,8 @@ search_weighted_native_lazy(
     root_mutex_unlock(&pool->mutex);
 
     status = search_weighted_native_single_threaded_fast(root, weights, requested_depth,
-        deadline_at, legal_moves, legal_count, avoidance_applied, out_result, pool->shared_tt);
+        deadline_at, legal_moves, legal_count, avoidance_applied, out_result, pool->shared_tt,
+        pool->lazy_share_on ? &pool->lazy_share : NULL);
 
     set_search_signal(&pool->lazy_stop, 1);
     root_mutex_lock(&pool->mutex);
@@ -2805,7 +2895,7 @@ search_weighted_native(
             }
 #endif
             return search_weighted_native_single_threaded_fast(&root, weights, requested_depth,
-                deadline_at, legal_moves, legal_count, avoidance_applied, out_result, NULL);
+                deadline_at, legal_moves, legal_count, avoidance_applied, out_result, NULL, NULL);
         }
     }
 

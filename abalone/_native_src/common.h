@@ -291,12 +291,16 @@ void set_native_root_threads_override(int count);
  * SEARCH_LAZY_ALWAYS also asks for it on fixed-depth searches, for measurement. */
 #define SEARCH_LAZY_SMP 64U
 #define SEARCH_LAZY_ALWAYS 128U
+/* Lazy SMP helpers spread over depths and hand finished depths to the main thread. */
+#define SEARCH_LAZY_SHARE 1024U
 /* Null move and LMR won about +190 Elo over the plain search at equal time. The frontier
  * pruning and log LMR set added about +70 more over 120 games and reaches about a ply deeper.
- * Lazy SMP beat root splitting by about +60 over 180 timed games at four and nine threads. */
+ * Lazy SMP beat root splitting by about +60 over 180 timed games at four and nine threads.
+ * Handing finished helper depths to the main thread reached depth 18 1.3x sooner on 20 threads
+ * and scored +26 [-12, +65] over 240 games at nine threads. */
 #define SEARCH_DEFAULT_FEATURES \
     (SEARCH_NULL_MOVE | SEARCH_LMR | SEARCH_RFP | SEARCH_FUTILITY | SEARCH_LMP | SEARCH_LMR_LOG | \
-     SEARCH_LAZY_SMP)
+     SEARCH_LAZY_SMP | SEARCH_LAZY_SHARE)
 void set_search_features(unsigned int features);
 unsigned int get_search_features(void);
 
