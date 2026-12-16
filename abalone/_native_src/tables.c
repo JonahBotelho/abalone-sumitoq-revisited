@@ -63,7 +63,7 @@ uint64_t g_zobrist[CELL_COUNT][3];
 uint64_t g_side_zobrist[3];
 uint64_t g_budget_hash[BUDGET_HASH_SIZE];
 uint32_t g_cell_features[CELL_COUNT];
-uint32_t g_order_tail[MOVE_CATALOG_CAPACITY];
+uint64_t g_order_template[MOVE_CATALOG_CAPACITY];
 #ifdef _MSC_VER
 __declspec(align(64))
 #else
@@ -104,6 +104,7 @@ catalog_move(uint16_t id, const uint8_t *group, int count, uint8_t dir)
 {
     MoveEffect *effect = &g_move_catalog[id];
     uint8_t canonical[3];
+    int center_gain = 0;
     int index;
     for (index = 0; index < count; ++index) {
         uint8_t source = group[index];
@@ -118,7 +119,7 @@ catalog_move(uint16_t id, const uint8_t *group, int count, uint8_t dir)
     effect->move.id = id;
     effect->front = g_neighbors[effect->move.leading][dir];
     /* Descending length, then the same fields as compare_ordering_key_tail. */
-    g_order_tail[id] = ((((3U - count) << 16) |
+    g_order_template[id] = ((((3U - count) << 16) |
         ((uint32_t) effect->move.order_pos1 << 10) |
         ((uint32_t) effect->move.order_inline_flag << 9) |
         ((uint32_t) effect->move.order_pos2 << 3) | effect->move.order_dir_rank) << MOVE_ID_BITS) | id;
@@ -130,9 +131,11 @@ catalog_move(uint16_t id, const uint8_t *group, int count, uint8_t dir)
         effect->hash_delta[BLACK - 1] ^= g_zobrist[source][BLACK] ^ g_zobrist[destination][BLACK];
         effect->hash_delta[WHITE - 1] ^= g_zobrist[source][WHITE] ^ g_zobrist[destination][WHITE];
         effect->feature_delta += g_cell_features[destination] - g_cell_features[source];
-        effect->center_gain += (int) (g_cell_features[source] >> FEATURE_CENTER_SHIFT) -
+        center_gain += (int) (g_cell_features[source] >> FEATURE_CENTER_SHIFT) -
             (int) (g_cell_features[destination] >> FEATURE_CENTER_SHIFT);
     }
+    g_order_template[id] |= ((uint64_t) (4096 - 24 * center_gain) << MOVE_KEY_BITS) |
+        ((uint64_t) g_bit_index[effect->front] << ORDER_PRIORITY_SHIFT);
     return id;
 }
 

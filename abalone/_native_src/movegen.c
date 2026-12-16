@@ -107,7 +107,7 @@ emit_moves(uint64_t starts, const uint16_t *ids, uint64_t *moves, int count)
         if (count == MAX_MOVES) {
             return -1;
         }
-        moves[count++] = g_order_tail[ids[bit]];
+        moves[count++] = g_order_template[ids[bit]];
     }
     return count;
 }
@@ -227,15 +227,16 @@ compare_order_keys(const void *left, const void *right)
  * push can have an enemy in its destination mask. Preserve this grouping:
  * minimax may stop at the first pruned quiet move. */
 static inline uint64_t
-ranked_key(uint64_t tail, uint64_t enemy, uint16_t hint, uint16_t killer, const int16_t *history)
+ranked_key(uint64_t base, uint64_t enemy, uint16_t hint, uint16_t killer, const int16_t *history)
 {
-    uint16_t id = (uint16_t) (tail & MOVE_ID_MASK);
-    const MoveEffect *effect = &g_move_catalog[id];
-    unsigned int priority = id == hint ? 0 : id == killer ? 1 :
-        (effect->destinations & enemy) ? 2 : 3;
-    int rank = history == NULL ? 0 : history[id] + 24 * effect->center_gain;
-    uint64_t head = (priority << 13) | (unsigned int) (4096 - rank);
-    return (head << MOVE_KEY_BITS) | tail;
+    uint16_t id = (uint16_t) (base & MOVE_ID_MASK);
+    uint64_t priority = id == hint ? 0 : id == killer ? 1 :
+        3 - ((enemy >> (base >> ORDER_PRIORITY_SHIFT)) & 1);
+    /* History is bounded to +/-1024 and the rank is biased by 4096.
+     * Unsigned arithmetic also covers a negative history adjustment. */
+    uint64_t key = history == NULL ? (base & ORDER_TAIL_MASK) :
+        (base & ORDER_RANK_MASK) - ((uint64_t) history[id] << MOVE_KEY_BITS);
+    return (priority << ORDER_PRIORITY_SHIFT) | key;
 }
 
 /* Root searches need the entire ordered list. */
@@ -254,7 +255,7 @@ order_moves(
     uint64_t enemy = board->bits[player == BLACK ? WHITE : BLACK];
     int index;
     for (index = 0; index < count; ++index) {
-        keys[index] = ranked_key(g_order_tail[moves[index].id], enemy, tt_move->id, killer_move->id, history);
+        keys[index] = ranked_key(g_order_template[moves[index].id], enemy, tt_move->id, killer_move->id, history);
     }
     qsort(keys, (size_t) count, sizeof(keys[0]), compare_order_keys);
     for (index = 0; index < count; ++index) {
@@ -280,14 +281,10 @@ move_order_init(MoveOrder *order, const BoardState *board, int player, int count
 void
 push_order_init(MoveOrder *order, int count, uint16_t hint)
 {
-    if (hint != 0) {
-        int index;
-        for (index = 0; index < count; ++index) {
-            if ((order->keys[index] & MOVE_ID_MASK) == hint) {
-                order->keys[index] = hint;
-                break;
-            }
-        }
+    int index;
+    for (index = 0; index < count; ++index) {
+        uint64_t key = order->keys[index] & ORDER_TAIL_MASK;
+        order->keys[index] = (key & MOVE_ID_MASK) == hint ? hint : key;
     }
     order->count = count;
     order->next = 0;

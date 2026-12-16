@@ -112,7 +112,6 @@ typedef struct {
     uint64_t destinations;
     uint64_t hash_delta[2]; /* indexed by player - 1 to fit an effect in a cache line */
     uint32_t feature_delta;
-    int16_t center_gain;
     uint8_t front;
 } MoveEffect;
 
@@ -124,7 +123,13 @@ typedef struct {
 #if MOVE_CATALOG_CAPACITY > (1U << MOVE_ID_BITS) || CELL_COUNT > 64
 #error Move ordering key needs more bits
 #endif
-extern uint32_t g_order_tail[MOVE_CATALOG_CAPACITY];
+/* The template adds a biased center rank and the bit index at the front
+ * of the group. Search replaces that index with the actual priority. */
+#define ORDER_RANK_BITS 13
+#define ORDER_PRIORITY_SHIFT (MOVE_KEY_BITS + ORDER_RANK_BITS)
+#define ORDER_RANK_MASK ((1ULL << ORDER_PRIORITY_SHIFT) - 1ULL)
+#define ORDER_TAIL_MASK ((1ULL << MOVE_KEY_BITS) - 1ULL)
+extern uint64_t g_order_template[MOVE_CATALOG_CAPACITY];
 extern MoveEffect g_move_catalog[MOVE_CATALOG_CAPACITY];
 /* The innermost index is the set bit of a legal group start. */
 extern uint16_t g_inline_ids[DIR_COUNT][3][CELL_COUNT];
