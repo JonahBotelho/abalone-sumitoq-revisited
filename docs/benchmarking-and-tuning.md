@@ -25,7 +25,7 @@ python run.py match \
 | `--black-ai` | Preset assigned to Black in game 1 of each round |
 | `--white-ai` | Preset assigned to White in game 1 of each round |
 | `--rounds` | Number of side-swapped rounds |
-| `--depth` | Shared search-depth override (`1–10`); omit to use each preset's default depth |
+| `--depth` | Maximum search depth for both players (`1–25`). Omit to use each preset's default depth. |
 | `--layout` | `standard`, `belgian_daisy`, or `german_daisy` |
 | `--move-time-s` | Per-turn time limit in seconds for both colors |
 | `--max-moves` | Move cap before draw/tiebreak |
@@ -151,3 +151,59 @@ marble 50000.000->50284.038 (+284.038, x1.006)
   ```bash
   python scripts/benchmark_native.py --help
   ```
+
+### Testing a search change on all three layouts
+
+Run `python scripts/benchmark_native.py check-core` after editing the C core. This builds a temporary executable with assertions enabled using the local compiler and setuptools. It checks both sides of 50,000 seeded boards, comparing move hints with the full legal list, search and push ordering with the public move sorter, and incremental board updates with explicit cell shifts. It also checks the rebuilt position hash and feature totals. No installed native extension is required for this command.
+
+Keep a copy of the original extension before editing the engine. The paths here assume you built it with `python setup.py build_ext --build-lib build/before` and rebuilt the candidate in place. Use a fresh build directory or pass `--force` when changing headers.
+
+Run two tests to separate computation speed from the evaluation and pruning changes.
+
+1. Hold the search depth and weights fixed. The benchmark alternates build order and checks the move, score and node count on every completed pair. The corpus includes seven positions from each layout.
+
+   ```bash
+   python scripts/benchmark_native.py --engine . --workers 1 paired --baseline build/before --preset tournament-belgian-3 --weights tests/fixtures/tournament-belgian-3-baseline.json --positions tests/fixtures/search_positions.jsonl --max-moves 80 --depths 10 --pairs 5 --batches 1 --output build/fixed.jsonl
+   ```
+
+2. Hold the clock fixed and compare the old model against the current registered model. All positions count toward the depth summary, including timeouts. Adjust `--workers` to match the machine.
+
+   ```bash
+   python scripts/benchmark_native.py --engine . --workers 11 paired --baseline build/before --preset tournament-belgian-3 --baseline-weights tests/fixtures/tournament-belgian-3-baseline.json --positions tests/fixtures/search_positions.jsonl --max-moves 80 --depths 25 --budget-ms 5000 --pairs 2 --batches 1 --output build/timed.jsonl
+   ```
+
+Both tests call native search directly. This bypasses the opening book and random first move. Without `--positions`, the tool measures the three starts. Pass `--reply` to measure the response to a seeded opening instead.
+
+### Timing the browser engines
+
+Use `--wasm mt` for the threaded bundle or `--wasm st` for the fallback. The Node harness warms up each engine, checks move legality and measures the search itself. Loading the game, downloading assets and looking up book entries are outside the measurement. The bundles use their compiled thread settings.
+
+```bash
+python scripts/benchmark_native.py --engine abalone/static/wasm time --wasm mt --preset tournament-belgian-3 --positions tests/fixtures/search_positions.jsonl --max-moves 80 --depths 25 --budget-ms 5000 --output build/web.jsonl
+```
+
+For the same paired comparisons as above, save the original JS and Wasm files together in `build/before/wasm`. Replace `--engine . --workers 11 paired --baseline build/before` with `--engine abalone/static/wasm paired --wasm mt --baseline build/before/wasm`. The two builds run separately in alternating order.
+
+### Measuring playing strength across builds
+
+The `match` subcommand keeps the two engines in separate processes. Only the side to move runs, with timing measured inside its process. Each pair uses one seeded opening with the colors swapped. The summary scores equal captures as draws, and the JSONL includes both clocks for checking time tiebreaks separately.
+
+```bash
+python scripts/benchmark_native.py --engine . --workers 11 match --baseline build/before --preset tournament-belgian-3 --baseline-weights tests/fixtures/tournament-belgian-3-baseline.json --depth 25 --budget-ms 250 --max-moves 80 --seed 5401 --opening-plies 3 --pairs 32 --output build/games.jsonl
+```
+
+Each layout receives 32 pairs for 192 games in total. The seed reproduces the starts. Timed searches can finish at different depths and choose different moves as thread scheduling varies.
+
+### Fitting a candidate locally
+
+`scripts/fit_selfplay.py` uses NumPy and SciPy for offline fitting. No additional libraries are needed for play. The following command fits the first retune from the previous weights, then tests both sides on 32 unseen Black openings per layout.
+
+```bash
+python scripts/fit_selfplay.py --agent tournament-belgian-3 --weights tests/fixtures/tournament-belgian-3-baseline.json --depth 11 --games-per-layout 10 --validation-pairs 32 --jobs 6
+```
+
+The script holds the material value fixed, fits the other features to successive search scores and blends in a quarter of the change. It prints the candidate and validation results without changing any registered agent. Check the candidate in timed games as well before adopting it.
+
+For long experiments, add `--sample-dir build/training`. Each worker saves features, score targets and completed depths after a game finishes. Repeat the command to resume or try `--mix 0.4` to reuse the games for a different blend. Validation games run again from both sides. The script checks the native binary, agent, weights, board, opening seed, feature order, depth and clock settings before loading a game. Use a fresh directory after rebuilding or changing the search.
+
+By default the fit penalizes departures from the weights used during training. To use a different starting point for this penalty, pass `--regularize-toward tests/fixtures/tournament-belgian-3-baseline.json`. The script still blends the fitted vector into the training agent's weights. This is how the second update kept the original weights as a reference.

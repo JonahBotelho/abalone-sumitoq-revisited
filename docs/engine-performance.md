@@ -1,0 +1,211 @@
+# Tournament Belgian Daisy 3 performance report
+
+16 December 2026 · Standard, Belgian Daisy and German Daisy · Baseline `398f17a`
+
+## Findings
+
+**The native engine reached depth 20 or higher in 21 of 21 sampled positions with a five-second search budget.** The original reached it in zero. Median completed depth rose from 17 to 24, and mean elapsed time changed from 4.07 to 4.03 seconds. Five positions reached depth 25. All these measurements used live search with the opening book disabled.
+
+**The updated agent scored 71.9% against the original in 192 timed games**, with 110 wins, 56 draws and 26 losses. It led on each layout. These matches tested playing strength at 250 ms per move. The five-second measurements above tested speed.
+
+The improvement came from three sources. The shared C engine processes the same search tree faster. A new timed search policy spends more of the clock on promising lines. Two rounds of self-play changed how `tournament-belgian-3` judges positions. Fixed-depth games with only the weights changed scored 162 wins, 121 draws and 69 losses over every legal first move, with the clearest improvement on German Daisy.
+
+**The result is an observed range on this machine.** Depth 25 on every turn remains an open goal. The depth is the last completed iteration of selective alpha-beta. Individual branches can be shorter, and tactical pushes can extend the search by up to nine plies. A reported depth of 25 does not mean that every legal sequence was searched for 25 moves.
+
+## Live search measurements
+
+The test machine ran 64-bit Windows on a Ryzen 5 9600X with six cores and twelve logical processors. The native engine used CPython 3.12 and MSVC. Node 24 ran the WebAssembly timing tests. Position setup, browser loading and opening lookups were outside the clock.
+
+### Native search with five seconds per position
+
+Both engines searched [the same 21 positions](../tests/fixtures/search_positions.jsonl) with 11 helpers, a cap of 25 and an 80-ply game limit. Each layout contributed positions at plies 0, 1, 9, 18, 31, 46 and 53. The baseline used the original engine and weights. The updated search used the second fit described below.
+
+| Layout | Original median depth | Updated median depth | Updated range | Reached 20+ | Reached 25 | Mean search time |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Standard | 18 | 24 | 22–25 | 7/7 | 3/7 | 3.98 s |
+| Belgian Daisy | 17 | 23 | 21–25 | 7/7 | 1/7 | 3.93 s |
+| German Daisy | 16 | 23 | 21–25 | 7/7 | 1/7 | 4.19 s |
+| **All layouts** | **17** | **24** | **21–25** | **21/21** | **5/21** | **4.03 s** |
+
+Aggregate throughput rose from 28.6 to 42.0 million nodes per second. The slowest measured call took 5.006 seconds. These were development measurements with one run per position, taken before the last move-ordering and cache refinements. Parallel scheduling can change the result. A larger repeat on the final build is the first follow-up.
+
+### Browser engines and single-threaded play
+
+The threaded Wasm engine completed depth 20 in **23 of 24 searches** within five seconds in Node. This was a separate test capped at 20, with two passes over four positions per layout. Standard and German Daisy each completed 8 of 8. Belgian Daisy completed 7 of 8, with the other search reaching 19. Mean search time was 1.40 seconds. Six helpers also completed 23 of 24 and eight completed 21 of 24, so the browser keeps four.
+
+On one native thread with three seconds and a cap of 25, the smaller table reached depth 20 on 7 of 12 positions. Standard reached it on 3 of 4 and German Daisy on 4 of 4. Belgian Daisy reached depths 17–19 in those four trials. This is a useful target for further work on constrained devices. The single-threaded Wasm fallback was tested for correctness and fixed-depth speed separately.
+
+### Speed with the same search tree
+
+These earlier measurements isolated the shared C changes by freezing the original weights and requiring equal moves, scores, node counts and completed depths. Each pair used the same position from a separate set of 21 boards. Speedup is the geometric mean of paired time ratios.
+
+| Engine | Depth | Pairs | Standard | Belgian Daisy | German Daisy | Overall |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Native, one thread | 10 | 63 | 1.43× | 1.44× | 1.45× | **1.44×** |
+| Threaded Wasm | 9 | 84 | 1.50× | 1.66× | 1.66× | **1.61×** |
+| Single-threaded Wasm | 9 | 84 | 1.79× | 1.71× | 1.70× | **1.73×** |
+
+All 231 pairs matched on all four checks. These results measure processing speed before the final refinements. They cannot be multiplied by the later evaluation or timed-search gains.
+
+## Playing strength under the same clock
+
+The original and updated engines used their respective `tournament-belgian-3` weights. Each pair used the same three random opening plies with colors reversed, a cap of 25, nine plies of push quiescence and a limit of 80 plies. Neither side used the opening book or background thinking. A win earns one point and an equal capture score earns half a point. This keeps time tiebreaks separate.
+
+### Threaded native search
+
+The benchmark ran one game at a time, with 11 helpers and 250 ms available per turn. The 32 seeds from 5401 through 5432 produced 32 pairs on each layout. The benchmark ran the two builds in separate processes. Every move and the final capture scores were checked by replay.
+
+| Layout | Wins | Draws | Losses | Score | Original mean depth | Updated mean depth |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Standard | 30 | 29 | 5 | 69.5% | 11.10 | 14.95 |
+| Belgian Daisy | 39 | 18 | 7 | 75.0% | 10.69 | 14.12 |
+| German Daisy | 41 | 9 | 14 | 71.1% | 10.32 | 13.82 |
+| **All layouts** | **110** | **56** | **26** | **71.9%** | **10.70** | **14.30** |
+
+The original used 186.2 ms per searched move on average and the updated agent used 188.1 ms. The updated agent captured 454 marbles to the original's 313. It used less time in 24 of the 56 drawn games, so applying the clock tiebreak gives it 134 wins in 192 games (69.8%). The depth averages include turns near the end when the remaining moves limit the search.
+
+Treating each of the 96 opening pairs as one observation gives an approximate 95% interval of 67.1–76.6% for the score at this clock. This estimate describes variation between these openings. It cannot predict performance against humans or guarantee the same result at a longer time limit.
+
+### Single-threaded native search
+
+Each game used one search thread per side and 140 ms per turn. Six games ran at a time. The seeds ran from 9201 through 9224. This separate check used the selected 6 MiB table and the same baseline as the threaded games.
+
+| Layout | Wins | Draws | Losses | Score | Original mean depth | Updated mean depth |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Standard | 19 | 25 | 4 | 65.6% | 9.10 | 11.92 |
+| Belgian Daisy | 28 | 14 | 6 | 72.9% | 8.75 | 11.33 |
+| German Daisy | 30 | 10 | 8 | 72.9% | 8.54 | 11.26 |
+| **All layouts** | **77** | **49** | **18** | **70.5%** | **8.80** | **11.51** |
+
+Both agents averaged about 108 ms per searched move. The update won 26 of the 49 draws on time, for 103 wins in 144 games with that tiebreak. Both timed comparisons used direct native search. The subsequent Python adapter change was checked separately.
+
+## How to play with a five-second clock
+
+Use `tournament-belgian-3` for Standard, Belgian Daisy or German Daisy. For an interactive terminal game with the human moving first, run
+
+```bash
+python run.py cli --mode hva --human-side black --white-ai tournament-belgian-3 --layout belgian_daisy --depth 25 --move-time-s 5
+```
+
+The other layout names are `standard` and `german_daisy`. For local analysis in the Post Mortem adapter, use `python run.py postmortem --model tournament-belgian-3 --depth 25 --time-limit 5`. In the browser, choose **Human vs AI**, select **Tournament: Belgian Daisy 3**, set the AI depth to **25** and its time per turn to **5** seconds.
+
+The preset default stays at 11. A depth of 25 with a clock is an upper bound on live search. Removing the clock can make a high depth impractical. The browser and CLI show the depth the engine actually completed. They reserve 100 ms of the per-turn limit for applying the move and subtract any elapsed turn time. The direct benchmarks give the entire stated budget to search.
+
+## What changed
+
+The Python extension and both Wasm builds use the same C implementation.
+
+- Two bitboards represent the playable cells. A move updates the affected bit masks, hash, scores and positional totals. Flat cell arrays are reconstructed for API calls.
+- The engine computes legal inline and broadside groups using masks for each direction. It tries a validated hint before generating the full list and ranks the remaining moves on demand. The public legal-move order stays the same.
+- Evaluation caches each color's contacts and connected groups separately. A quiet move leaves the opposing formation intact, so the engine can reuse it.
+- Timed searches with a requested depth of 20 or greater use a more selective search. A root challenger first needs to beat the current best score in a narrow window. A lower bound triggers a wider search. Late moves can receive less depth, with a full-depth retry when they improve the bound. Captures receive no late-move reduction. Push quiescence remains at nine plies for this model.
+- Parallel searches share completed iterations. A helper that finishes just before the deadline can supply the final result. Searches near the game limit keep the remaining move count in the position key. When an earlier move is excluded to prevent repetition, the engine keeps that turn's score separate from unrestricted visits to the same position.
+- Deep timed searches on one thread use a 6 MiB table with four entries per bucket. This avoids resizing and rehashing mid-search. Fixed-depth work keeps its original table. If the 6 MiB allocation fails, the engine can still start with a small table.
+- The Python adapter reuses immutable move objects and calls the same immediate-win check as the browser. On 700 endgame comparisons, moves, values and candidate lists matched the previous Python implementation. Median time for the 118 immediate wins fell from 0.50 to 0.03 ms. Generating and decoding 65,574 legal moves across 960 boards took 19 ms with a warm cache, down from 370 ms.
+
+In the three-second single-thread comparison, switching to the 6 MiB table raised median depth from 18 to 20. In 96 color-swapped games at 220 ms per turn the smaller table scored 35 wins, 34 draws and 27 losses against the growing table. A 12 MiB alternative scored 30 wins, 31 draws and 35 losses in its own 96 games.
+
+Three profile-guided Windows builds were also tested. The better variants gained roughly 1–2% at fixed depth with four workers. The slowest lost about 19%. The project retains the standard compiler settings.
+
+## Fitting the evaluation
+
+The nine existing features already include edge exposure, adjacent friendly marbles, the size of the largest connected group and supported marbles. Both fits used these features directly from the engine. This avoids adding work to every leaf.
+
+1. Thirty depth-11 games produced 2,010 samples across all three layouts. The fit targets the average of two consecutive search scores from Black's perspective. A robust loss and regularization limit the effect of outliers. After normalizing the material value, the first update blended in 25% of the change.
+2. The first 154 games of a timed search comparison provided 10,215 further samples. The engines used the first update with different search settings, a depth cap of 25 and 200 ms per move. There were 56 Standard, 50 Belgian Daisy and 48 German Daisy games. The sampled turns had a median completed depth of 13 and a range of 8–20. The second fit used the original weights for regularization and blended 40% of the normalized fit into the first update. The material value stayed fixed at 42,225.031 throughout.
+
+| Feature | Original | First update | Second update |
+| --- | ---: | ---: | ---: |
+| Center | 699.233 | 683 | 685 |
+| Cohesion | 132.311 | 395 | 468 |
+| Cluster | 38.211 | 169 | 681 |
+| Edge pressure | 95.931 | 149 | 164 |
+| Formation | 155.230 | 128 | 82 |
+| Push | 87.055 | 241 | 466 |
+| Mobility | 15.263 | 179 | 281 |
+| Stability | 39.914 | 63 | 163 |
+
+### Checks during tuning
+
+Each opening was played from both sides. The game limit was 80 plies. Equal captures count as a draw, independent of clock tiebreaks. The early trials below were used to choose the weights, so the independent comparisons matter more.
+
+| Candidate against reference | Search per move | Wins | Draws | Losses |
+| --- | --- | ---: | ---: | ---: |
+| First update against original | Fixed depth 11 | 93 | 51 | 48 |
+| First update against original | 110 ms, depth cap 25 | 69 | 32 | 43 |
+| Second update against first | 130 ms, depth cap 11 | 43 | 27 | 26 |
+| Second update against first | Fixed depth 11 | 69 | 73 | 50 |
+| Second update against original | Fixed depth 11 | 78 | 68 | 46 |
+
+The second update used 69% of the first update's aggregate search time at fixed depth. Its largest gain came on German Daisy. On Belgian Daisy the second update scored 21 wins, 19 draws and 24 losses against the first at fixed depth. This is one reason to test the full engine against the original on each layout.
+
+The last row isolates the weights on the same optimized engine, with 32 distinct first moves per layout. The update used 53% of the original weights' aggregate search time. Standard scored 11 wins, 39 draws and 14 losses. The follow-up included every legal opening to check whether that small deficit persisted.
+
+### Fixed depth across every first move
+
+Each of the 176 legal first moves was played twice, switching the model's color. Both sides used one search thread, a depth cap of 11, nine plies of push quiescence and the same 80-ply game limit. Depth was capped by the moves remaining. These results include the 192 games above and cover some of the openings used in tuning.
+
+| Layout | Wins | Draws | Losses | Score with half a point per draw | Draws won on time | Search time relative to original weights |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Standard | 19 | 52 | 17 | 51.1% | 45 | 61.3% |
+| Belgian Daisy | 48 | 32 | 24 | 61.5% | 32 | 52.9% |
+| German Daisy | 95 | 37 | 28 | 70.9% | 35 | 47.4% |
+| All layouts | 162 | 121 | 69 | 63.2% | 112 | 51.4% |
+
+Standard was close on captures. The clearest improvement there was time. The evaluator uses the same nine features throughout. The new weights reduce search time mainly by changing which lines the engine pursues. Counting the faster side as the winner of each equal-capture game gives the update 274 wins in 352 games.
+
+See [benchmarking and tuning](benchmarking-and-tuning.md#testing-a-search-change-on-all-three-layouts) for cross-build timing, matches and the first fit. To collect fresh examples with a deeper clocked search, try
+
+```bash
+python scripts/fit_selfplay.py --agent tournament-belgian-3 --depth 25 --move-time-s 5 --workers 11 --jobs 1 --games-per-layout 10 --validation-pairs 8 --sample-dir build/training
+```
+
+This is an offline experiment that can take several hours. The script saves each completed training game for reuse and prints a candidate without changing the game. Timed training varies with hardware and scheduling. Use one worker and zero seconds for a repeatable fixed-depth experiment at a lower depth.
+
+## Opening book
+
+The published book contains 179 positions searched to depth 25. These cover the first move as Black and a response as White to each of the 176 legal Black openings across all layouts. Offline generation took about 31 minutes and searched 78.6 billion nodes. All 179 completed the requested depth.
+
+| Layout | Black's book move | Possible first moves covered as White | Offline time for Black's first move |
+| --- | --- | ---: | ---: |
+| Standard | `3:a1d4` | 44 | 2.39 s |
+| Belgian Daisy | `3:i9f6` | 52 | 8.78 s |
+| German Daisy | `2:c3e3` | 80 | 16.02 s |
+
+The book stores the exact side to move, scores and board. A lookup checks the agent, weights, tie break, quiescence settings, requested depth and legality. An approaching game limit, a repeated move to avoid, a seeded opening or an analysis request for root alternatives skips the book. The human-play clients use it automatically for compatible searches. AI matches and direct engine timing bypass it.
+
+A book entry reports the **offline** completed depth and zero live search nodes. It can exceed the requested depth. Missing, stale or malformed entries fall back to the usual move selection.
+
+Build the three roots and all replies to a legal first move with
+
+```bash
+python scripts/build_opening_book.py --depth 25 --budget-ms 120000 --output build/opening-book.json
+```
+
+To continue after a timeout, repeat with `--resume` and a larger budget. Add `--extend-black` to search Black's next turn after each reply to the chosen book opening. Use `--roots-only` for a quick run. With `--jobs 2` two positions share the available CPU threads. Positions are saved individually and only after a complete search at the requested depth. Parallel runs can choose different legal moves. The game reads `abalone/static/opening-book.json`.
+
+## Thinking during a human turn
+
+During a visible, timed **Human vs AI** game, the browser can use one separate single-threaded worker for up to 15 seconds on the human turn. It predicts a move, searches the response and can try a second prediction if the first response finishes. Clear **Let the AI think during my turn** to disable it.
+
+A full-depth hit can play immediately. On an interrupted hit, the engine still gets its normal turn. The saved iteration is used only if the foreground search times out at a lower depth. A different position, score, side, agent, remaining move count, depth or repeat restriction invalidates the prediction. Pause, undo, reset, configuration changes, resignation and hiding the page cancel background work. The history labels book and pondered moves separately.
+
+The tests exercise correct and incorrect predictions, interrupted searches and cancellation using the local browser worker protocol. The frequency of correct predictions against actual human players remains unknown.
+
+## Verification at the stopping point
+
+- Rebuilt the Python extension, both Wasm bundles and the agent registry. All 147 tests passed, including all 11 native and Wasm parity checks. Both the threaded and fallback engines executed.
+- Replayed 960 reference positions with zero differences in legal move lists, individual feature values and the sampled reference searches.
+- Checked 50,000 generated boards from both sides with assertions enabled. The independent checks covered 5,256,794 legal moves, 141,564 pushes and 42,794 captures. They compared direct move hints, move ordering and incremental board updates with the corresponding full calculations.
+- Verified every book entry in Python and through the browser worker. Local Chromium checks ran on all three layouts with and without cross-origin isolation.
+- Recomputed both evaluation fits from 12,225 saved examples. Both reproduced the adopted weights exactly. A saved training game can be reused when trying a different blend.
+
+Emscripten reported two nonfatal warnings during the final build. The installed Binaryen version was 134 while the compiler expected 133, and enabling memory growth with pthreads can slow JavaScript outside Wasm. The parity checks passed with these builds.
+
+## Remaining work, in priority order
+
+1. **Repeat the speed tests on more positions.** Run the final binaries at both three and five seconds on the 96 extra positions sampled from the timed matches, followed by tactical endgames. Break out the median, the slowest 10% and the proportion reaching 20 and 25 on each layout. Include both browser engines on a laptop or phone. Single-threaded Belgian Daisy is the clearest weak spot in the current timing data.
+2. **Check strength at the target clock.** Play color-swapped one- to five-second games against the baseline and several other presets. Give both engines the same updated weights in a second run to isolate the search policy. Check captures and time tiebreaks separately. Short-clock wins are encouraging, but cannot prove that more selective search is harmless on every tactical position.
+3. **Fit at the new playing depth.** The second training set had median depth 13. Collect fresh depth-20–25 examples using the saved-game option above. Try a feature that distinguishes a marble in immediate ejection danger from a safe edge marble. Compare the cost per evaluated position and require a win in independent games before adopting it. Rebuild the book after any weight change.
+4. **Cover Black's second turn.** The existing generator supports `--resume --extend-black`. The three chosen openings have 170 possible White replies in total. Completing this extension would bring the book to 349 positions. Check legality and completed depth in both clients before publishing it.
+5. **Measure the value of thinking during human turns.** Track the first and second predictions separately and measure time saved on a hit. Compare the current depth-six guess with deeper guesses under the same 250 ms prediction budget. Retain the ability to disable pondering and the normal foreground budget on a miss.

@@ -10,6 +10,7 @@ from typing import Dict, List, Optional
 
 from ..ai.registry import get_agent
 from ..game.board import BLACK, WHITE
+from ..game.config import MAX_SEARCH_DEPTH
 from .runner import (
     PARTIAL_SEARCH_SOURCES,
     format_duration,
@@ -127,7 +128,9 @@ def _build_parser() -> argparse.ArgumentParser:
         "--depth",
         type=int,
         default=None,
-        help="Optional shared AI search depth override (1-5). Omit to use each preset's default depth.",
+        choices=range(1, MAX_SEARCH_DEPTH + 1),
+        metavar=f"1-{MAX_SEARCH_DEPTH}",
+        help="Maximum search depth for both players. Omit to use each preset's default depth.",
     )
     parser.add_argument(
         "--layout",
@@ -273,8 +276,6 @@ def main(argv: Optional[List[str]] = None) -> None:
     args = parser.parse_args(argv)
     if args.rounds < 1:
         parser.error("--rounds must be >= 1")
-    if args.depth is not None and (args.depth < 1 or args.depth > 10):
-        parser.error("--depth must be between 1 and 10")
     try:
         get_agent(args.black_ai)
         get_agent(args.white_ai)

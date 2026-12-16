@@ -10,7 +10,7 @@ from ..ai.registry import list_agent_metadata, resolve_agent_for_runtime
 from ..ai.types import AgentConfig
 from ..native import generate_legal_moves
 from .board import BLACK, WHITE, Board, EMPTY, Move, is_valid, neighbor, pos_to_str, str_to_pos
-from .config import CONTROLLER_AI, CONTROLLER_HUMAN, GameConfig, merge_config
+from .config import CONTROLLER_AI, CONTROLLER_HUMAN, MODE_HVA, GameConfig, merge_config
 from .validator import validate_move, validate_payload_move
 
 
@@ -26,7 +26,7 @@ class GameSession:
         agent_depth_overrides: Optional[Dict[int, int]] = None,
         telemetry_agent_ids: Optional[Set[str]] = None,
     ):
-        """Initialize session state, timers, and a standard starting board."""
+        """Initialize session state, timers, and the configured starting board."""
         self.initial_time_ms = initial_time_ms
         self.config = config or GameConfig()
         self.opening_seed = opening_seed
@@ -57,7 +57,7 @@ class GameSession:
         self._resigned = False
         self._resign_winner: Optional[int] = None
 
-        self.board.setup_standard()
+        self.board.setup_layout(self.config.board_layout)
 
     @property
     def controllers(self) -> Dict[int, str]:
@@ -416,6 +416,7 @@ class GameSession:
                 time_budget_ms=time_budget_ms,
                 opening_seed=self.opening_seed,
                 is_opening_turn=(self.current_player == BLACK and not self.move_history),
+                use_opening_book=self.config.mode == MODE_HVA and len(self.move_history) < 3,
                 avoid_move=avoid_move,
                 board_token_before=board_token_before,
                 remaining_game_moves=self._remaining_game_moves(),

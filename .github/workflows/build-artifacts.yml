@@ -53,8 +53,8 @@ jobs:
       - name: Stage multithreaded and single-threaded Wasm artifacts
         run: |
           mkdir -p release-wasm-mt release-wasm-st
-          cp abalone/static/wasm/abalone_engine.js abalone/static/wasm/abalone_engine.wasm abalone/static/wasm/build_meta.json abalone/static/agents.json release-wasm-mt/
-          cp abalone/static/wasm/abalone_engine_st.js abalone/static/wasm/abalone_engine_st.wasm abalone/static/wasm/build_meta.json abalone/static/agents.json release-wasm-st/
+          cp abalone/static/wasm/abalone_engine.js abalone/static/wasm/abalone_engine.wasm abalone/static/wasm/build_meta.json abalone/static/agents.json abalone/static/opening-book.json release-wasm-mt/
+          cp abalone/static/wasm/abalone_engine_st.js abalone/static/wasm/abalone_engine_st.wasm abalone/static/wasm/build_meta.json abalone/static/agents.json abalone/static/opening-book.json release-wasm-st/
 
       - name: Upload multithreaded Wasm artifact
         uses: actions/upload-artifact@v4

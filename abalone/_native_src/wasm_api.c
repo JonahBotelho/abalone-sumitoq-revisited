@@ -34,6 +34,27 @@ typedef struct {
 _Static_assert(sizeof(WasmSearchResult) == 40, "Unexpected Wasm search result layout");
 _Static_assert(sizeof(WasmRootCandidate) == 24, "Unexpected Wasm root candidate layout");
 
+#if defined(__EMSCRIPTEN__) && defined(ABALONE_SINGLE_THREADED)
+/* Copy the finished iteration while the stack-backed root move is valid.
+ * The worker installs this listener only for speculative reply searches. */
+EM_JS(void, publish_iteration, (int count, int dir, int in_line, const uint8_t *cells,
+                                double score, double nodes, int depth), {
+    const listener = Module['onIteration'];
+    if (listener) listener({
+        move: { count, dirIdx: dir, isInline: Boolean(in_line),
+                marbles: Array.from(HEAPU8.subarray(cells, cells + count)) },
+        score, nodes, completedDepth: depth,
+    });
+});
+
+void
+wasm_publish_iteration(const NativeMove *move, double score, uint64_t nodes, int depth)
+{
+    publish_iteration(move->count, move->dir_idx, move->is_inline, move->marbles,
+                      score, (double) nodes, depth);
+}
+#endif
+
 static int
 build_input_move(const uint8_t *marbles, int count, uint8_t dir_idx, NativeMove *move)
 {
@@ -64,7 +85,7 @@ lookup_catalog_move_id(const uint8_t *canonical_marbles, int count, uint8_t dir_
         return 0;
     }
     if (move.is_inline) {
-        id = g_inline_ids[move.trailing][dir_idx][count - 1];
+        id = g_inline_ids[dir_idx][count - 1][g_bit_index[move.trailing]];
     } else if (count >= 2) {
         const uint8_t *canonical = move.marbles;
         int line_dir = dir_index_from_delta(
@@ -75,7 +96,7 @@ lookup_catalog_move_id(const uint8_t *canonical_marbles, int count, uint8_t dir_
 
         for (axis = 0; axis < 3; ++axis) {
             if (POSITIVE_DIRS[axis] == line_dir) {
-                id = g_broadside_ids[canonical[0]][axis][count - 2][dir_idx];
+                id = g_broadside_ids[axis][dir_idx][count - 2][g_bit_index[canonical[0]]];
                 break;
             }
         }
@@ -165,7 +186,7 @@ wasm_apply_move(
     }
 
     apply_move_with_info_native(&board, move, player, pushed, &pushed_count, &pushoff);
-    memcpy(cells, board.cells, sizeof(board.cells));
+    board_cells(&board, cells);
     scores[0] = board.scores[BLACK];
     scores[1] = board.scores[WHITE];
     if (out_pushed != NULL) {

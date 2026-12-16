@@ -4,6 +4,7 @@ Run the Abalone game.
 
   python run.py          → web UI at http://localhost:8080
   python run.py cli      → terminal UI
+  python run.py postmortem → play a local agent against AbalonePostMortem
   python run.py state    → state-space analysis
   python run.py match    → AI-vs-AI benchmark rounds
   python run.py duel     → AI-vs-AI duel reports (single game or one-vs-all gauntlet)
@@ -93,6 +94,9 @@ if __name__ == '__main__':
     if mode == 'cli':
         _preflight_native_runtime()
         from abalone.game.main import main
+        main(sys.argv[2:])
+    elif mode == 'postmortem':
+        from abalone.game.postmortem import main
         main(sys.argv[2:])
     elif mode == 'state':
         _preflight_native_runtime()

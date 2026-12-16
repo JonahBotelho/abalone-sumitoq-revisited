@@ -9,6 +9,7 @@ from ..game.board import BLACK, WHITE
 from ..game.config import GameConfig
 from ..game.session import GameSession
 
+ROOT_THREADS_ENV = "ABALONE_NATIVE_ROOT_THREADS"
 PARTIAL_SEARCH_SOURCES = frozenset({"timeout_partial", "timeout_fallback", "timeout_fallback_partial"})
 
 
@@ -121,6 +122,14 @@ def shutdown_executor(executor) -> None:
         executor.shutdown()
 
 
+def _share_search_threads(process_count: int):
+    """Split cores between game processes so each native search doesn't take them all."""
+    if ROOT_THREADS_ENV in os.environ:
+        return lambda: None
+    os.environ[ROOT_THREADS_ENV] = str(max(1, (os.cpu_count() or 1) // process_count))
+    return lambda: os.environ.pop(ROOT_THREADS_ENV, None)
+
+
 def run_parallel_jobs(
     scheduled_jobs,
     worker_count,
@@ -151,6 +160,7 @@ def run_parallel_jobs(
             )
 
     if worker_count > 1 and total:
+        restore_threads = _share_search_threads(worker_count)
         try:
             executor = executor_cls(max_workers=worker_count)
         except (BrokenProcessPool, OSError, PermissionError) as exc:
@@ -180,6 +190,7 @@ def run_parallel_jobs(
                 for pending in futures:
                     pending.cancel()
                 shutdown_executor(executor)
+        restore_threads()
 
     for job in jobs:
         record_result(run_job(job, *extra_args))

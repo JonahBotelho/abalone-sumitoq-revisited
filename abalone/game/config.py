@@ -15,6 +15,7 @@ CONTROLLER_AI = "ai"
 
 VALID_MODES = {MODE_HVH, MODE_HVA, MODE_AVA}
 VALID_LAYOUTS = {"standard", "belgian_daisy", "german_daisy"}
+MAX_SEARCH_DEPTH = 25
 
 
 @dataclass(frozen=True)
@@ -86,8 +87,8 @@ def normalize_depth(value: object) -> Optional[int]:
     except (TypeError, ValueError) as exc:
         raise ValueError("ai_depth must be an integer.") from exc
 
-    if depth < 1 or depth > 10:
-        raise ValueError("ai_depth must be between 1 and 10.")
+    if depth < 1 or depth > MAX_SEARCH_DEPTH:
+        raise ValueError(f"ai_depth must be between 1 and {MAX_SEARCH_DEPTH}.")
     return depth
 
 

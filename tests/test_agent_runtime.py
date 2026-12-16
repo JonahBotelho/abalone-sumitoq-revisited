@@ -449,12 +449,14 @@ class AgentRuntimeTests(unittest.TestCase):
             self.assertEqual(native_ext._resolve_root_worker_count(20, 1), 0)
             self.assertEqual(native_ext._resolve_root_worker_count(20, 2), 1)
 
-    def test_native_root_worker_default_caps_at_four_on_high_core_hosts(self):
+    def test_native_root_worker_default_uses_most_cores_on_high_core_hosts(self):
         native_ext = native.require_available()
 
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("ABALONE_NATIVE_ROOT_THREADS", None)
-            self.assertEqual(native_ext._resolve_root_worker_count(20, 32), 4)
+            self.assertEqual(native_ext._resolve_root_worker_count(100, 20), 19)
+            self.assertEqual(native_ext._resolve_root_worker_count(100, 64), 32)
+            self.assertEqual(native_ext._resolve_root_worker_count(20, 32), 19)
 
     def test_native_root_worker_env_override_takes_precedence(self):
         native_ext = native.require_available()
@@ -469,7 +471,62 @@ class AgentRuntimeTests(unittest.TestCase):
             os.environ.pop("ABALONE_NATIVE_ROOT_THREADS", None)
             self.assertEqual(native_ext._resolve_root_worker_count(5, 32), 4)
 
+    def test_selective_search_prunes_without_losing_depth(self):
+        native_ext = native.require_available()
+        board = Board()
+        board.setup_layout("belgian_daisy")
+        agent = get_agent("tournament-belgian-1")
+        config = AgentConfig(depth=6, is_opening_turn=False)
+
+        previous = native_ext._set_search_features(0)
+        self.addCleanup(native_ext._set_search_features, previous)
+        full = choose_move_with_info(board.copy(), BLACK, agent=agent, config=config)
+        native_ext._set_search_features(previous)
+        pruned = choose_move_with_info(board.copy(), BLACK, agent=agent, config=config)
+
+        self.assertNotEqual(previous, 0)
+        self.assertEqual(pruned.completed_depth, full.completed_depth)
+        self.assertLess(pruned.nodes, full.nodes)
+        self.assertTrue(board.is_legal_move(pruned.move, BLACK))
+
+    def test_untimed_threaded_search_repeats_across_worker_counts(self):
+        # Selective search makes a root move's value depend on its window and worker state,
+        # so untimed root splitting must give every move the same start whoever runs it.
+        import random
+
+        positions = []
+        for layout, agent_id in (("standard", "tournament-standard"), ("belgian_daisy", "tournament-belgian-1"),
+                                 ("german_daisy", "tournament-german-1")):
+            for seed in range(3):
+                rng = random.Random(seed)
+                board = Board()
+                board.setup_layout(layout)
+                player = BLACK
+                for _ in range(12 + 4 * seed):
+                    board.apply_move(rng.choice(generate_legal_moves(board, player)), player)
+                    player = WHITE if player == BLACK else BLACK
+                positions.append((board, player, get_agent(agent_id)))
+
+        def run_all(workers):
+            with mock.patch.dict(os.environ, {"ABALONE_NATIVE_ROOT_THREADS": str(workers)}, clear=False):
+                return [
+                    (result.move.to_notation(), result.score)
+                    for result in (
+                        choose_move_with_info(board.copy(), player, agent=agent,
+                                              config=AgentConfig(depth=6, is_opening_turn=False))
+                        for board, player, agent in positions
+                    )
+                ]
+
+        expected = run_all(2)
+        for workers in (3, 4, 2):
+            with self.subTest(workers=workers):
+                self.assertEqual(run_all(workers), expected)
+
     def test_threaded_native_search_matches_serial_native_reference(self):
+        # The serial reference is plain alpha-beta, so compare without null-move and LMR.
+        native_ext = native.require_available()
+        self.addCleanup(native_ext._set_search_features, native_ext._set_search_features(0))
         board_token = (
             "a1b,a2b,a3b,a5b,b1b,b2b,b3b,b4b,b5b,b6b,c3b,d4b,d5b,e5b,"
             "f5w,g4w,g5w,g7w,h4w,h5w,h6w,h7w,h8w,h9w,i5w,i7w,i8w,i9w|0-0"
@@ -796,6 +853,13 @@ class AgentRuntimeTests(unittest.TestCase):
         self.assertEqual(progress.update.call_args_list[0].args, (1, first_game))
         self.assertEqual(progress.update.call_args_list[1].args, (2, second_game))
 
+    def test_match_rejects_out_of_range_depth(self):
+        for depth in ("0", "26"):
+            with self.subTest(depth=depth), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as error:
+                    match_main(["--black-ai", "default", "--white-ai", "kyle", "--depth", depth])
+                self.assertEqual(error.exception.code, 2)
+
     def test_match_mode_passes_jobs_to_parallel_scheduler(self):
         games = [
             {
@@ -828,13 +892,14 @@ class AgentRuntimeTests(unittest.TestCase):
                             "--black-ai", "default",
                             "--white-ai", "kyle",
                             "--rounds", "1",
-                            "--depth", "1",
+                            "--depth", "25",
                             "--jobs", "4",
                         ]
                     )
 
         resolve_count.assert_called_once_with(4, 2)
         scheduled_games, worker_count, _progress = run_matches.call_args.args
+        self.assertEqual([game["depth"] for game in scheduled_games], [25, 25])
         self.assertEqual(worker_count, 2)
         self.assertEqual(len(scheduled_games), 2)
         self.assertEqual(scheduled_games[0]["black_ai_id"], "default")

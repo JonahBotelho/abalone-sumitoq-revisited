@@ -36,6 +36,7 @@ class AgentConfig:
     analysis_evaluator_id: Optional[str] = None
     board_token_before: Optional[str] = None
     remaining_game_moves: Optional[int] = None
+    use_opening_book: bool = False
 
 
 @dataclass(frozen=True)

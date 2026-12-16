@@ -18,6 +18,7 @@ REQUIRED_STATIC_FILES = (
     "engine-worker.js",
     "style.css",
     "agents.json",
+    "opening-book.json",
     "wasm/abalone_engine.js",
     "wasm/abalone_engine.wasm",
     "wasm/abalone_engine_st.js",
@@ -37,9 +38,12 @@ def _check_static_assets() -> None:
     missing = [rel for rel in REQUIRED_STATIC_FILES if not (STATIC_DIR / rel).is_file()]
     if missing:
         joined = ", ".join(missing)
+        hint = (
+            "Restore opening-book.json from the repository or rebuild it with scripts/build_opening_book.py."
+            if "opening-book.json" in missing else "Run `python scripts/build_wasm.py` first."
+        )
         raise FileNotFoundError(
-            f"Missing static/Wasm assets under {STATIC_DIR}: {joined}. "
-            "Run `python scripts/build_wasm.py` first."
+            f"Missing static/Wasm assets under {STATIC_DIR}: {joined}. {hint}"
         )
 
 

@@ -1,5 +1,6 @@
 """Abalone terminal game loop with optional AI players."""
 
+from dataclasses import replace
 from typing import Optional
 
 from ..ai.registry import DEFAULT_BLACK_AI_ID, DEFAULT_WHITE_AI_ID
@@ -31,6 +32,8 @@ class Game:
         black_ai_id: str = DEFAULT_BLACK_AI_ID,
         white_ai_id: str = DEFAULT_WHITE_AI_ID,
         opening_seed: Optional[int] = None,
+        board_layout: str = GameConfig.board_layout,
+        move_time_s: int = GameConfig.player1_time_per_turn_s,
     ):
         """Create a terminal game using the requested mode and optional AI depth override."""
         config = GameConfig(
@@ -39,7 +42,13 @@ class Game:
             ai_depth=ai_depth,
             black_ai_id=black_ai_id,
             white_ai_id=white_ai_id,
+            board_layout=board_layout,
         )
+        controllers = config.controllers()
+        if controllers[BLACK] == CONTROLLER_AI:
+            config = replace(config, player1_time_per_turn_s=move_time_s)
+        if controllers[WHITE] == CONTROLLER_AI:
+            config = replace(config, player2_time_per_turn_s=move_time_s)
         self.session = GameSession(config=config, opening_seed=opening_seed)
 
     @property
@@ -85,7 +94,8 @@ class Game:
                 search = result.get("search")
                 if search:
                     print(
-                        f"     Search: depth={search['depth']} nodes={search['nodes']} "
+                        f"     {search['decision_source']} depth={search['completed_depth']} "
+                        f"requested={search['depth']} nodes={search['nodes']} "
                         f"time={search['elapsed_ms']}ms"
                     )
                 print()

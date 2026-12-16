@@ -20,7 +20,7 @@
       ]
     },
     {
-      "default_depth": 6,
+      "default_depth": 10,
       "id": "kyle",
       "label": "Kyle",
       "max_quiescence_depth": 9,
@@ -39,7 +39,7 @@
       ]
     },
     {
-      "default_depth": 6,
+      "default_depth": 10,
       "id": "abdullah",
       "label": "Abdullah",
       "max_quiescence_depth": 0,
@@ -58,7 +58,7 @@
       ]
     },
     {
-      "default_depth": 6,
+      "default_depth": 10,
       "id": "cole",
       "label": "Cole",
       "max_quiescence_depth": 0,
@@ -77,7 +77,7 @@
       ]
     },
     {
-      "default_depth": 6,
+      "default_depth": 10,
       "id": "jonah",
       "label": "Jonah",
       "max_quiescence_depth": 0,
@@ -96,7 +96,7 @@
       ]
     },
     {
-      "default_depth": 7,
+      "default_depth": 11,
       "id": "tournament-standard",
       "label": "Tournament: Standard",
       "max_quiescence_depth": 9,
@@ -115,45 +115,45 @@
       ]
     },
     {
-      "default_depth": 7,
+      "default_depth": 11,
       "id": "tournament-belgian-1",
       "label": "Tournament: Belgian Daisy 1",
       "max_quiescence_depth": 9,
       "owner": "Tournament",
       "tie_break": "lexicographic",
       "weights": [
-        49635.333,
-        107.15,
-        85.425,
-        30.164,
-        125.891,
-        103.78,
-        418.161,
-        30.245,
-        63.321
+        47430.163,
+        327.378,
+        89.183,
+        33.619,
+        160.586,
+        164.086,
+        741.975,
+        32.97,
+        62.644
       ]
     },
     {
-      "default_depth": 7,
+      "default_depth": 11,
       "id": "tournament-belgian-2",
       "label": "Tournament: Belgian Daisy 2",
       "max_quiescence_depth": 9,
       "owner": "Tournament",
       "tie_break": "lexicographic",
       "weights": [
-        41072.002228,
-        555.088303,
-        110.633331,
-        32.72568,
-        76.348758,
-        126.781307,
-        111.278449,
-        18.202237,
-        32.83995
+        38334.683,
+        533.24,
+        139.119,
+        36.524,
+        66.094,
+        214.691,
+        279.233,
+        17.861,
+        33.489
       ]
     },
     {
-      "default_depth": 7,
+      "default_depth": 11,
       "id": "tournament-belgian-3",
       "label": "Tournament: Belgian Daisy 3",
       "max_quiescence_depth": 9,
@@ -161,71 +161,71 @@
       "tie_break": "lexicographic",
       "weights": [
         42225.031,
-        699.233,
-        132.311,
-        38.211,
-        95.931,
-        155.23,
-        87.055,
-        15.263,
-        39.914
+        685.0,
+        468.0,
+        681.0,
+        164.0,
+        82.0,
+        466.0,
+        281.0,
+        163.0
       ]
     },
     {
-      "default_depth": 7,
+      "default_depth": 11,
       "id": "tournament-german-1",
       "label": "Tournament: German Daisy 1",
       "max_quiescence_depth": 9,
       "owner": "Tournament",
       "tie_break": "lexicographic",
       "weights": [
-        41072.002228,
-        555.088303,
-        110.633331,
-        32.72568,
-        76.348758,
-        126.781307,
-        111.278449,
-        18.202237,
-        32.83995
+        38112.203,
+        487.469,
+        139.969,
+        35.919,
+        74.592,
+        193.978,
+        273.007,
+        17.188,
+        33.044
       ]
     },
     {
-      "default_depth": 7,
+      "default_depth": 11,
       "id": "tournament-german-2",
       "label": "Tournament: German Daisy 2",
       "max_quiescence_depth": 9,
       "owner": "Tournament",
       "tie_break": "lexicographic",
       "weights": [
-        41716.552397,
-        669.645522,
-        130.051498,
-        38.700176,
-        89.426115,
-        146.246046,
-        87.461575,
-        14.614685,
-        39.55633
+        38960.046,
+        550.911,
+        130.102,
+        42.538,
+        90.619,
+        205.621,
+        216.885,
+        14.449,
+        38.301
       ]
     },
     {
-      "default_depth": 7,
+      "default_depth": 11,
       "id": "tournament-german-3",
       "label": "Tournament: German Daisy 3",
       "max_quiescence_depth": 9,
       "owner": "Tournament",
       "tie_break": "lexicographic",
       "weights": [
-        42225.031,
-        699.233,
-        132.311,
-        38.211,
-        95.931,
-        155.23,
-        87.055,
-        15.263,
-        39.914
+        38370.227,
+        571.478,
+        199.593,
+        43.711,
+        87.268,
+        276.528,
+        198.21,
+        13.864,
+        41.489
       ]
     },
     {
@@ -236,15 +236,15 @@
       "owner": "Tournament",
       "tie_break": "lexicographic",
       "weights": [
-        42225.031,
-        699.233,
-        132.311,
-        38.211,
-        95.931,
-        155.23,
-        87.055,
-        15.263,
-        39.914
+        38370.227,
+        571.478,
+        199.593,
+        43.711,
+        87.268,
+        276.528,
+        198.21,
+        13.864,
+        41.489
       ]
     },
     {
@@ -255,53 +255,53 @@
       "owner": "Tournament",
       "tie_break": "lexicographic",
       "weights": [
-        42225.031,
-        699.233,
-        132.311,
-        38.211,
-        95.931,
-        155.23,
-        87.055,
-        15.263,
-        39.914
+        38370.227,
+        571.478,
+        199.593,
+        43.711,
+        87.268,
+        276.528,
+        198.21,
+        13.864,
+        41.489
       ]
     },
     {
-      "default_depth": 5,
+      "default_depth": 9,
       "id": "hard",
       "label": "Hard",
       "max_quiescence_depth": 9,
       "owner": "Tournament",
       "tie_break": "lexicographic",
       "weights": [
-        42225.031,
-        699.233,
-        132.311,
-        38.211,
-        95.931,
-        155.23,
-        87.055,
-        15.263,
-        39.914
+        38370.227,
+        571.478,
+        199.593,
+        43.711,
+        87.268,
+        276.528,
+        198.21,
+        13.864,
+        41.489
       ]
     },
     {
-      "default_depth": 7,
+      "default_depth": 11,
       "id": "master",
       "label": "Master",
       "max_quiescence_depth": 9,
       "owner": "Tournament",
       "tie_break": "lexicographic",
       "weights": [
-        42225.031,
-        699.233,
-        132.311,
-        38.211,
-        95.931,
-        155.23,
-        87.055,
-        15.263,
-        39.914
+        38370.227,
+        571.478,
+        199.593,
+        43.711,
+        87.268,
+        276.528,
+        198.21,
+        13.864,
+        41.489
       ]
     }
   ],

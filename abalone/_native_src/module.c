@@ -276,6 +276,7 @@ py_search_weighted_impl(PyObject *self, PyObject *args, int force_serial)
     PyObject *tie_break_obj;
     PyObject *avoid_move_obj;
     int root_candidate_limit;
+    int check_immediate_win = 0;
     BoardState board;
     double weights[FEATURE_COUNT];
     NativeMove avoid_move;
@@ -302,7 +303,7 @@ py_search_weighted_impl(PyObject *self, PyObject *args, int force_serial)
 
     if (!PyArg_ParseTuple(
             args,
-            "y*iiiOiiOOOOi",
+            "y*iiiOiiOOOOi|p",
             &cells_buffer,
             &black_score,
             &white_score,
@@ -314,7 +315,13 @@ py_search_weighted_impl(PyObject *self, PyObject *args, int force_serial)
             &remaining_game_moves_obj,
             &tie_break_obj,
             &avoid_move_obj,
-            &root_candidate_limit)) {
+            &root_candidate_limit,
+            &check_immediate_win)) {
+        return NULL;
+    }
+    if (player != BLACK && player != WHITE) {
+        PyBuffer_Release(&cells_buffer);
+        PyErr_SetString(PyExc_ValueError, "invalid player");
         return NULL;
     }
     if (cells_buffer.len != CELL_COUNT) {
@@ -368,37 +375,14 @@ py_search_weighted_impl(PyObject *self, PyObject *args, int force_serial)
 
     memset(&result, 0, sizeof(result));
     Py_BEGIN_ALLOW_THREADS
-    if (force_serial) {
-        status = search_weighted_native_serial_for_testing(
-            &board,
-            player,
-            weights,
-            depth,
-            max_quiescence_depth,
-            has_deadline,
-            time_budget_ms,
-            has_remaining_game_moves,
-            remaining_game_moves,
-            tie_break_lexicographic,
-            &avoid_move,
-            root_candidate_limit,
-            &result
-        );
+    if (check_immediate_win && find_immediate_terminal_win_native(
+            &board, player, tie_break_lexicographic, root_candidate_limit, &result)) {
+        status = 0;
     } else {
-        status = search_weighted_native(
-            &board,
-            player,
-            weights,
-            depth,
-            max_quiescence_depth,
-            has_deadline,
-            time_budget_ms,
-            has_remaining_game_moves,
-            remaining_game_moves,
-            tie_break_lexicographic,
-            &avoid_move,
-            root_candidate_limit,
-            &result
+        status = (force_serial ? search_weighted_native_serial_for_testing : search_weighted_native)(
+            &board, player, weights, depth, max_quiescence_depth, has_deadline, time_budget_ms,
+            has_remaining_game_moves, remaining_game_moves, tie_break_lexicographic,
+            &avoid_move, root_candidate_limit, &result
         );
     }
     Py_END_ALLOW_THREADS
@@ -501,12 +485,58 @@ py_resolve_root_worker_count(PyObject *self, PyObject *args)
     return PyLong_FromLong(debug_resolve_root_worker_count(legal_count, cpu_count));
 }
 
+/* Test hook: sets the selective search features for later searches and returns the old mask. */
+static PyObject *
+py_set_search_features(PyObject *self, PyObject *args)
+{
+    unsigned int features;
+    unsigned int previous;
+
+    (void) self;
+    if (!PyArg_ParseTuple(args, "I", &features)) {
+        return NULL;
+    }
+    previous = get_search_features();
+    set_search_features(features);
+    return PyLong_FromUnsignedLong(previous);
+}
+
+/* Internal tuning hook: takes and returns the SearchParams fields in declaration order. */
+static PyObject *
+py_set_search_params(PyObject *self, PyObject *args)
+{
+    SearchParams previous = g_search_params;
+    SearchParams next = previous;
+    PyObject *result;
+    (void) self;
+    if (PyTuple_GET_SIZE(args) != 0 && !PyArg_ParseTuple(args, "(diiiiidididdi)",
+            &next.lmr_divisor, &next.lmr_min_moves, &next.lmr_null_window, &next.null_base,
+            &next.null_divisor, &next.rfp_depth, &next.rfp_margin, &next.futility_depth,
+            &next.futility_margin, &next.lmp_depth, &next.lmp_base, &next.lmp_scale, &next.iir_depth)) {
+        return NULL;
+    }
+    if (next.lmr_divisor <= 0.0) {
+        PyErr_SetString(PyExc_ValueError, "lmr_divisor must be positive");
+        return NULL;
+    }
+    result = Py_BuildValue("(diiiiidididdi)",
+        previous.lmr_divisor, previous.lmr_min_moves, previous.lmr_null_window, previous.null_base,
+        previous.null_divisor, previous.rfp_depth, previous.rfp_margin, previous.futility_depth,
+        previous.futility_margin, previous.lmp_depth, previous.lmp_base, previous.lmp_scale, previous.iir_depth);
+    if (result != NULL && PyTuple_GET_SIZE(args) != 0) {
+        set_search_params(&next);
+    }
+    return result;
+}
+
 static PyMethodDef module_methods[] = {
+    {"_set_search_params", py_set_search_params, METH_VARARGS, "Internal hook to read or change search tuning."},
     {"generate_legal_moves", py_generate_legal_moves, METH_VARARGS, "Generate legal moves from a compact board payload."},
     {"evaluate_weighted", py_evaluate_weighted, METH_VARARGS, "Evaluate a board using shared heuristic weights."},
     {"search_weighted", py_search_weighted, METH_VARARGS, "Run the native weighted minimax search."},
     {"_search_weighted_serial", py_search_weighted_serial, METH_VARARGS, "Internal serial native search hook for parity tests."},
     {"_resolve_root_worker_count", py_resolve_root_worker_count, METH_VARARGS, "Internal helper for root worker-count tests."},
+    {"_set_search_features", py_set_search_features, METH_VARARGS, "Internal hook to toggle selective search features."},
     {NULL, NULL, 0, NULL},
 };
 

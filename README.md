@@ -40,6 +40,7 @@ python run.py web 9090
 # Terminal UI (Human vs Human, Human vs AI, AI vs AI)
 python run.py cli
 python run.py cli --mode hva --human-side white --depth 2 --black-ai default
+python run.py cli --mode hva --human-side black --white-ai tournament-belgian-3 --layout belgian_daisy --depth 25 --move-time-s 5
 python run.py cli --mode ava --depth 2 --black-ai kyle --white-ai cole
 
 # AI benchmarking, gauntlets, and adaptive tuning
@@ -59,6 +60,26 @@ python run.py profile --depth 4 --max-moves 4
 # Full test suite
 python -m unittest discover -s tests -v
 ```
+
+## Play against AbalonePostMortem
+
+After [native setup](#native-setup), install the optional Playwright dependency and Chromium once:
+
+```bash
+python -m pip install playwright
+python -m playwright install chromium
+```
+
+```bash
+python run.py postmortem --model kyle --depth 8 --time-limit 2.5
+python run.py postmortem --model tournament-belgian-3 --depth 25 --time-limit 5
+```
+
+In the [game window](https://jonotopo.github.io/AbalonePostMortem/), set **You play** to **Black** or **White** for the local model. Choose the layout, opposing AI, its thinking time and the move limit. Click **New game** to start. The model ignores the board shown on page load and waits for the site's opening move when playing White. **Both sides** and **Neither** leave the local model idle.
+
+`--time-limit` is the local search budget in seconds per move (default 1). `--depth` accepts 1–25 plies and defaults to the model's preset. A matching opening can be played from the local book. Otherwise the model searches from its first turn and may finish at a lower depth when time runs out. The terminal prints each local move, completed depth and search time. Use `python run.py postmortem --help` to list model IDs.
+
+Click **New game** again to restart with the current page settings. Close the browser or press Ctrl+C to stop.
 
 ## Build Artifacts & Hosting
 
@@ -124,7 +145,7 @@ _build_preset(
     id="kyle",
     label="Kyle",
     owner="Kyle",
-    default_depth=6,
+    default_depth=10,
     tie_break="lexicographic",
     max_quiescence_depth=9,
     weights={...},
@@ -137,14 +158,18 @@ _build_preset(
 |------|---------|
 | `--mode` | `hvh`, `hva`, or `ava` |
 | `--human-side` | Human color in `hva` mode (`black` or `white`) |
-| `--depth` | Shared search-depth override (`1–10`); omit to use each preset's `default_depth` |
+| `--depth` | Maximum search depth for both players (`1–25`). Omit to use each preset's `default_depth`. |
+| `--layout` | Starting board (`standard`, `belgian_daisy` or `german_daisy`). |
+| `--move-time-s` | AI time limit per turn in whole seconds. The default is 30. Zero removes the limit. |
 | `--black-ai` / `--white-ai` | Preset ID for each AI-controlled side |
 
 ### Search Behavior
 
-- Black's opening AI move is chosen uniformly at random from legal moves (seeded via `--seed` in benchmarks).
-- Subsequent turns run iterative-deepening alpha-beta search in the shared C engine with optional bounded quiescence (`max_quiescence_depth > 0`) and per-turn time-budget enforcement.
-- Native root search defaults to up to `4` worker threads (scaled to host cores; override via `ABALONE_NATIVE_ROOT_THREADS`). `--jobs` controls process-level game parallelism in `match` / `duel` independently of per-move search threads.
+- For a deep timed game, choose **Tournament: Belgian Daisy 3** on any layout, set the AI's depth to **25** and give it **5 seconds per turn**. The preset still defaults to depth 11. Give high caps a time limit because completing an untimed search can take much longer.
+- Unseeded human games can use the local opening book for `tournament-belgian-3` at depth 11 or higher. The engine checks the exact position, settings and move legality. AI matches keep their random Black opening, seeded via `--seed` in benchmarks.
+- During timed human games in the browser, the AI can think during your turn. The setup dialog lets you switch this off. A correct prediction can save the next search. The move history shows the depth reached and identifies book and pondered moves.
+- Live turns use iterative deepening with selective alpha-beta search and bounded quiescence. The depth is a cap. The engine reports its last completed iteration and may return sooner if time runs out. See [engine performance](docs/engine-performance.md) for measurements and limitations.
+- Native root search defaults to one fewer worker than the logical CPU count, up to 32 workers. Set `ABALONE_NATIVE_ROOT_THREADS=1` for a single search thread. Browser builds use up to four helpers, with a single-threaded fallback. `--jobs` controls simultaneous games in `match` and `duel`.
 
 ## How to Play
 
