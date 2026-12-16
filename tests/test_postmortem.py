@@ -2,7 +2,7 @@
 
 import io
 import unittest
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -41,12 +41,21 @@ class PostmortemTests(unittest.TestCase):
     @patch("abalone.game.postmortem.choose_move_with_info")
     def test_white_search_uses_budget_limit_and_previous_move(self, choose):
         page = Mock()
-        page.evaluate.return_value = None
+        page.evaluate.return_value = "i G5 5"
         agent = get_agent("kyle")
         turn = dict(gameId=4, turn=78, moveLimit=80, side="w", cells=[[2, 4, "w"]],
                     avoid={"dir": 3, "marbles": [[2, 4]]})
         choose.return_value.move = Move(((6, 5),), NAME_TO_DIR["SE"])
-        site.play_turn(page, turn, agent, 8, 250)
+        choose.return_value.completed_depth = 3
+        choose.return_value.nodes = 1234567
+        choose.return_value.elapsed_ms = 215.2
+        with redirect_stdout(io.StringIO()) as output:
+            site.play_turn(page, turn, agent, 8, 250)
+        row = output.getvalue().rstrip()
+        self.assertEqual(row.split(), ["78", "White", "i", "G5", "5", "3", "1,234,567", "215"])
+        self.assertEqual(row.index("i G5"), site.MOVE_HEADER.index("Move"))
+        self.assertEqual(row.index("1,234,567") + len("1,234,567"), site.MOVE_HEADER.index("Nodes") + 5)
+        self.assertEqual(len(row), len(site.MOVE_HEADER))
         self.assertEqual(choose.call_args.args[1], WHITE)
         self.assertIs(choose.call_args.kwargs["agent"], agent)
         config = choose.call_args.kwargs["config"]

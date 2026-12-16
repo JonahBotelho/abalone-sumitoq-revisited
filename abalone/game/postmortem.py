@@ -11,6 +11,8 @@ from .config import MAX_SEARCH_DEPTH
 
 URL = "https://jonotopo.github.io/AbalonePostMortem/"
 COLORS = {"b": BLACK, "w": WHITE}
+MOVE_ROW = "{:>4}  {:<5}  {:<10}  {:>5}  {:>15}  {:>10}"
+MOVE_HEADER = MOVE_ROW.format("Turn", "Side", "Move", "Depth", "Nodes", "Time (ms)")
 # The site numbers directions clockwise, beginning at one o'clock.
 DIRECTIONS = [NAME_TO_DIR[name] for name in ("NE", "E", "SE", "SW", "W", "NW")]
 
@@ -106,8 +108,9 @@ def play_turn(page, turn, agent, depth, budget_ms):
         "marbles": [[8 - row, col - 1] for row, col in move.marbles],
     })
     if text:
-        print(f"{turn['turn']} {turn['side']} {text}  depth {result.completed_depth}  "
-              f"{result.elapsed_ms:.0f} ms", flush=True)
+        side = "Black" if turn["side"] == "b" else "White"
+        print(MOVE_ROW.format(turn["turn"], side, text, result.completed_depth,
+                              f"{result.nodes:,}", f"{result.elapsed_ms:,.0f}"), flush=True)
 
 
 def run(page, agent, depth, budget_ms):
@@ -115,6 +118,7 @@ def run(page, agent, depth, budget_ms):
     page.goto(URL, wait_until="domcontentloaded")
     print(f"{agent.id}, depth {depth}, {budget_ms} ms per move. "
           "Choose Black or White under 'You play' and click New game.", flush=True)
+    game_id = None
     while not page.is_closed():
         handle = page.wait_for_function(NEXT_TURN, polling=100, timeout=0)
         turn = handle.json_value()
@@ -122,6 +126,9 @@ def run(page, agent, depth, budget_ms):
         if "message" in turn:
             print(turn["message"], flush=True)
         else:
+            if turn["gameId"] != game_id:
+                game_id = turn["gameId"]
+                print(f"\n{MOVE_HEADER}", flush=True)
             play_turn(page, turn, agent, depth, budget_ms)
 
 
