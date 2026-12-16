@@ -117,6 +117,10 @@ function mergeConfig(config, payload, agents) {
                 if (!['hvh', 'hva', 'ava'].includes(normalized)) throw new Error(`Unsupported mode '${raw}'.`);
                 next[key] = normalized;
                 break;
+            case 'ponder':
+                if (typeof value !== 'boolean') throw new Error('ponder must be a boolean.');
+                next[key] = value;
+                break;
             case 'human_side':
                 if (['black', 'b', '1'].includes(normalized) || value === BLACK || value === true) next[key] = BLACK;
                 else if (['white', 'w', '2'].includes(normalized) || value === WHITE) next[key] = WHITE;
@@ -127,8 +131,8 @@ function mergeConfig(config, payload, agents) {
             case 'ai_depth': {
                 const useDefault = value === null || ['', 'default', 'preset', 'agent'].includes(normalized);
                 const depth = useDefault ? null : integerValue(value, key);
-                if (depth !== null && (depth < 1 || depth > 10)) {
-                    throw new Error('ai_depth must be between 1 and 10.');
+                if (depth !== null && (depth < 1 || depth > 25)) {
+                    throw new Error('ai_depth must be between 1 and 25.');
                 }
                 next[key] = depth;
                 break;
@@ -198,7 +202,8 @@ function movedPositions(move, pushed) {
 }
 
 export class EngineClient {
-    constructor() {
+    constructor({ singleThreaded = false } = {}) {
+        this.singleThreaded = singleThreaded;
         this.nextId = 0;
         this.pending = new Map();
         this.busySearch = false;
@@ -213,6 +218,10 @@ export class EngineClient {
             if (worker !== this.worker) return;
             const pending = this.pending.get(data.id);
             if (!pending) return;
+            if (data.iteration) {
+                pending.onIteration?.(data.iteration);
+                return;
+            }
             this.pending.delete(data.id);
             if (pending.type === 'search') this.busySearch = false;
             if (data.ok) pending.resolve(data);
@@ -225,22 +234,22 @@ export class EngineClient {
         worker.onerror = event => fail(new Error(event.message || 'Engine worker failed.'));
         worker.onmessageerror = () => fail(new Error('Could not read the engine worker response.'));
 
-        this.initialized = this.request('init').then(({ threaded, mode, fallbackReason }) => {
+        this.initialized = this.request('init', { singleThreaded: this.singleThreaded }).then(({ threaded, mode, fallbackReason }) => {
             if (worker === this.worker) this.status = { ready: true, threaded, mode, fallbackReason };
         });
         // Session initialization observes failures; replacements can initialize in the background.
         this.initialized.catch(() => {});
     }
 
-    request(type, payload = {}) {
+    request(type, payload = {}, onIteration) {
         if (!this.worker) this._spawnWorker();
         if (type === 'search' && this.busySearch) return Promise.reject(new Error('A search is already running.'));
         const id = ++this.nextId;
         return new Promise((resolve, reject) => {
-            this.pending.set(id, { type, resolve, reject });
+            this.pending.set(id, { type, resolve, reject, onIteration });
             if (type === 'search') this.busySearch = true;
             try {
-                this.worker.postMessage({ ...payload, id, type });
+                this.worker.postMessage({ ...payload, id, type, reportIterations: Boolean(onIteration) });
             } catch (error) {
                 this.pending.delete(id);
                 if (type === 'search') this.busySearch = false;
@@ -263,6 +272,10 @@ export class EngineClient {
         this._stopWorker(new Error('Search cancelled.'));
         this._spawnWorker();
     }
+
+    dispose() {
+        if (this.worker) this._stopWorker(new Error('Engine closed.'));
+    }
 }
 
 export class BrowserGameSession {
@@ -272,6 +285,8 @@ export class BrowserGameSession {
         this.initialized = null;
         this.turnAction = null;
         this.legalCache = null;
+        this.ponder = null;
+        this.ponderHit = null;
     }
 
     init() {
@@ -279,6 +294,10 @@ export class BrowserGameSession {
     }
 
     async _initialize() {
+        // An optional download must never hold up a turn on a slow connection.
+        fetch(new URL('./opening-book.json', import.meta.url))
+            .then(response => response.ok ? response.json() : null)
+            .then(book => { this.openingBook = book; }).catch(() => {});
         const response = await fetch(new URL('./agents.json', import.meta.url));
         if (!response.ok) throw new Error(`Could not load agents (${response.status}).`);
         const registry = await response.json();
@@ -287,6 +306,7 @@ export class BrowserGameSession {
         this.config = {
             mode: 'hvh',
             human_side: BLACK,
+            ponder: true,
             ai_depth: null,
             black_ai_depth: null,
             white_ai_depth: null,
@@ -312,6 +332,10 @@ export class BrowserGameSession {
 
     get currentController() {
         return this.controllers[this.currentPlayer];
+    }
+
+    get pondering() {
+        return Boolean(this.ponder?.engine);
     }
 
     _startTurn(player, now = performance.now()) {
@@ -361,8 +385,8 @@ export class BrowserGameSession {
         this.lastClockUpdateMs = now;
     }
 
-    _turnLimitMs() {
-        const seconds = this.currentPlayer === BLACK ? this.config.player1_time_per_turn_s : this.config.player2_time_per_turn_s;
+    _turnLimitMs(player = this.currentPlayer) {
+        const seconds = player === BLACK ? this.config.player1_time_per_turn_s : this.config.player2_time_per_turn_s;
         return seconds * 1000;
     }
 
@@ -377,6 +401,7 @@ export class BrowserGameSession {
     }
 
     _invalidateTurn() {
+        this.cancelPonder();
         this.generation++;
         this.turnAction = null;
         if (this.engine.busySearch) this.legalCache = null;
@@ -416,6 +441,8 @@ export class BrowserGameSession {
                 if (generation !== this.generation || cells !== this.cells) continue;
             }
             const end = this._gameEnd();
+            if (end) this.cancelPonder();
+            else if (legalMoves.length) this._startPonder();
             const lastMove = this.moveHistory.at(-1);
             const marbleCounts = colorMap(0, 0);
             for (const cell of cells) {
@@ -446,7 +473,7 @@ export class BrowserGameSession {
                 initial_time_ms: this.initialTimeMs,
                 turn_start_ms: this.turnStartEpochMs,
                 started: this.started,
-                engine: { ...this.engine.status },
+                engine: { ...this.engine.status, pondering: this.pondering },
             };
         }
     }
@@ -549,20 +576,150 @@ export class BrowserGameSession {
         return null;
     }
 
+    _aiTurn(player, ply) {
+        const black = player === BLACK;
+        const agent = this.agents.get(black ? this.config.black_ai_id : this.config.white_ai_id);
+        const override = black ? this.config.black_ai_depth : this.config.white_ai_depth;
+        const remainingGameMoves = this.config.max_moves > 0 ? this.config.max_moves - ply : null;
+        const depth = Math.min(override ?? this.config.ai_depth ?? agent.default_depth, remainingGameMoves ?? Infinity);
+        return { agent, player, depth, remainingGameMoves };
+    }
+
+    _search(engine, { player, agent, depth, remainingGameMoves }, { cells, scores }, timeBudgetMs, avoidMove, onIteration) {
+        return engine.request('search', {
+            cells, blackScore: scores[0], whiteScore: scores[1], player, weights: agent.weights,
+            depth, maxQuiescenceDepth: agent.max_quiescence_depth, timeBudgetMs, remainingGameMoves,
+            tieBreak: agent.tie_break, avoidMove, rootCandidateLimit: 0, checkImmediateWin: 1,
+        }, onIteration);
+    }
+
+    cancelPonder() {
+        this.ponder?.engine?.dispose();
+        this.ponder = null;
+        this.ponderHit = null;
+    }
+
+    _startPonder() {
+        if (this.ponder || !this.config.ponder || this.config.mode !== 'hva' || !this.started ||
+                this.turnAction || globalThis.document?.hidden || globalThis.navigator?.hardwareConcurrency === 1) return;
+        const turn = this._aiTurn(otherSide(this.currentPlayer), this.moveHistory.length + 1);
+        if (turn.depth < 2 || !this._turnLimitMs(turn.player)) return;
+        if (this.moveHistory.length + 2 <= this.openingBook?.covered_plies &&
+                this._bookMatches(turn.agent, turn.depth, turn.remainingGameMoves) &&
+                (!this.moveHistory.length || this.moveHistory[0].history.search?.decision_source === 'opening_book')) return;
+
+        // Each human turn gets one bounded attempt. The foreground worker remains
+        // free for validation, clocks and the real search if the prediction misses.
+        const job = { turn, replies: [] };
+        this.ponder = job;
+        this._ponderReplies(job).catch(() => {
+            // Speculative work is optional. A worker failure must not disrupt play.
+        }).finally(() => {
+            job.engine?.dispose();
+            job.engine = null;
+        });
+    }
+
+    async _ponderReplies(job) {
+        const engine = job.engine = new EngineClient({ singleThreaded: true });
+        const deadline = performance.now() + 15000;
+        await engine.initialized;
+        if (job !== this.ponder) return;
+        const human = this.currentPlayer;
+        const { turn } = job;
+        const prediction = {
+            player: human, agent: turn.agent, depth: Math.min(6, turn.depth),
+            remainingGameMoves: turn.remainingGameMoves === null ? null : turn.remainingGameMoves + 1,
+        };
+        let previous = null;
+        for (let i = 0; i < 2 && performance.now() < deadline; ++i) {
+            // Ask the same engine for a likely human move and then a second choice.
+            const guessMs = Math.min(250, Math.floor(deadline - performance.now()));
+            if (guessMs <= 0) return;
+            const { result: guess } = await this._search(engine, prediction, this, guessMs, previous);
+            const { move } = guess;
+            if (job !== this.ponder || !move || (previous && !guess.avoidanceApplied)) return;
+            const child = await engine.request('applyMove', {
+                cells: this.cells, scores: this.scores, player: human, marbles: move.marbles, dirIdx: move.dirIdx,
+            });
+            if (job !== this.ponder || !child.legal || child.scores[human - 1] >= 6) return;
+            const budget = Math.floor(deadline - performance.now());
+            if (budget <= 0) return;
+            const reply = { cells: child.cells, scores: child.scores };
+            const remember = result => {
+                if (job !== this.ponder || !result.move || result.completedDepth < 1) return;
+                if (!reply.result) job.replies.push(reply);
+                if (!reply.result || result.completedDepth > reply.result.completedDepth) reply.result = result;
+            };
+            const { result } = await this._search(engine, turn, child, budget, null, remember);
+            remember(result);
+            if (job !== this.ponder || result.timedOut || !result.move || result.completedDepth !== turn.depth) return;
+            previous = move;
+        }
+    }
+
+    async _takePonder(turn, avoidMove) {
+        const hit = this.ponderHit;
+        this.ponderHit = null;
+        if (!hit || avoidMove || hit.turn.player !== turn.player || hit.turn.agent !== turn.agent ||
+                hit.turn.depth !== turn.depth || hit.turn.remainingGameMoves !== turn.remainingGameMoves) return null;
+        const { moves } = await this._legalMoves();
+        const expected = hit.result.move;
+        const move = moves.find(item => item.dirIdx === expected.dirIdx && item.count === expected.count &&
+            item.marbles.every((pos, i) => pos === expected.marbles[i]));
+        return move ? { ...hit.result, move, ponderNodes: hit.result.nodes, ponderMs: hit.result.elapsedMs,
+            elapsedMs: 0, nodes: 0, timedOut: false } : null;
+    }
+
+    _bookMatches(agent, depth, remaining) {
+        const settings = this.openingBook?.settings;
+        return depth >= agent.default_depth && settings?.version === 1 && settings.agent_id === agent.id &&
+            settings.tie_break === agent.tie_break && settings.max_quiescence_depth === agent.max_quiescence_depth &&
+            Array.isArray(settings.weights) && settings.weights.length === agent.weights.length &&
+            settings.weights.every((value, i) => value === agent.weights[i]) &&
+            Number.isInteger(settings.depth) && settings.depth >= Math.max(depth, 22) && settings.depth <= 25 &&
+            (remaining === null || remaining > settings.depth + agent.max_quiescence_depth);
+    }
+
+    async _bookResult(agent, depth, remaining, avoidMove) {
+        if (this.config.mode !== 'hva' || this.moveHistory.length >= 3 || avoidMove ||
+                !this._bookMatches(agent, depth, remaining)) return null;
+        const start = performance.now();
+        const key = `${this.currentPlayer}:${this.scores.join(':')}:${this.cells.join('')}`;
+        const entry = this.openingBook.entries?.[key];
+        if (!Number.isFinite(entry?.score)) return null;
+        const { moves, payload } = await this._legalMoves();
+        const move = moves[payload.findIndex(item => item.notation === entry.move)];
+        if (!move) return null;
+        return { move, score: entry.score, completedDepth: this.openingBook.settings.depth, timedOut: false,
+            nodes: 0, elapsedMs: performance.now() - start };
+    }
+
     async applyAgentMove() {
         return this._runTurn('ai', async action => {
             const isBlack = action.player === BLACK;
-            const agent = this.agents.get(isBlack ? this.config.black_ai_id : this.config.white_ai_id);
-            const override = isBlack ? this.config.black_ai_depth : this.config.white_ai_depth;
-            const remainingGameMoves = this.config.max_moves > 0 ? this.config.max_moves - this.moveHistory.length : null;
-            const depth = Math.min(override ?? this.config.ai_depth ?? agent.default_depth, remainingGameMoves ?? Infinity);
+            const turn = this._aiTurn(action.player, this.moveHistory.length);
+            const { agent, depth, remainingGameMoves } = turn;
+            const avoidMove = this._repeatMoveToAvoid();
+            let result = await this._bookResult(agent, depth, remainingGameMoves, avoidMove);
+            if (action.generation !== this.generation) return { error: 'Turn changed.' };
+            let decisionSource = 'opening_book';
+            let pondered;
+            if (result) {
+                this.ponderHit = null;
+            } else {
+                pondered = await this._takePonder(turn, avoidMove);
+                if (action.generation !== this.generation) return { error: 'Turn changed.' };
+                if (pondered?.completedDepth === depth) {
+                    result = pondered;
+                    decisionSource = 'ponder';
+                }
+            }
             const turnLimit = this._turnLimitMs();
             const elapsed = Math.max(0, Math.floor(performance.now() - this.turnStartPerfMs));
             const timeBudgetMs = turnLimit > 0 ? Math.max(0, turnLimit - elapsed - 100) : null;
 
-            let result;
-            let decisionSource;
-            if (isBlack && this.moveHistory.length === 0) {
+            if (!result && isBlack && this.moveHistory.length === 0) {
                 const t0 = performance.now();
                 const { moves } = await this._legalMoves();
                 result = {
@@ -570,24 +727,14 @@ export class BrowserGameSession {
                     score: 0, nodes: 0, elapsedMs: performance.now() - t0, completedDepth: 0, timedOut: false,
                 };
                 decisionSource = 'opening_random';
-            } else {
-                ({ result } = await this.engine.request('search', {
-                    cells: this.cells,
-                    blackScore: this.scores[0],
-                    whiteScore: this.scores[1],
-                    player: action.player,
-                    weights: agent.weights,
-                    depth,
-                    maxQuiescenceDepth: agent.max_quiescence_depth,
-                    timeBudgetMs,
-                    remainingGameMoves,
-                    tieBreak: agent.tie_break,
-                    avoidMove: this._repeatMoveToAvoid(),
-                    rootCandidateLimit: 0,
-                    checkImmediateWin: 1,
-                    forceSerial: false,
-                }));
-                if (result.timedOut) decisionSource = result.completedDepth ? 'timeout_partial' : 'timeout_fallback_partial';
+            } else if (!result) {
+                ({ result } = await this._search(this.engine, turn, this, timeBudgetMs, avoidMove));
+                // A shorter iteration from opponent time never costs the AI its
+                // normal turn. Keep it only if the live search times out sooner.
+                if (result.timedOut && pondered?.completedDepth > result.completedDepth) {
+                    result = { ...pondered, elapsedMs: result.elapsedMs, nodes: result.nodes, timedOut: true };
+                    decisionSource = 'ponder';
+                } else if (result.timedOut) decisionSource = result.completedDepth ? 'timeout_partial' : 'timeout_fallback_partial';
                 else if (result.completedDepth === 0) decisionSource = 'fallback';
                 else decisionSource = result.avoidanceApplied ? 'repeat_avoidance' : 'search';
             }
@@ -608,6 +755,10 @@ export class BrowserGameSession {
                 agent_id: agent.id,
                 agent_label: agent.label,
             };
+            if (decisionSource === 'ponder') {
+                search.ponder_nodes = result.ponderNodes;
+                search.ponder_ms = result.ponderMs;
+            }
             return this._applyMove(action, move, move, 'ai', search);
         });
     }
@@ -621,6 +772,14 @@ export class BrowserGameSession {
         if (action.generation !== this.generation) return { error: 'Turn changed.' };
         if (!applied.legal || !move) {
             return { error: source === 'ai' ? 'Agent produced invalid move: Illegal move.' : 'Illegal move.' };
+        }
+
+        if (this.ponder) {
+            const { turn, replies } = this.ponder;
+            const hit = replies.find(reply => reply.scores.every((s, i) => s === applied.scores[i]) &&
+                reply.cells.every((c, i) => c === applied.cells[i]));
+            this.cancelPonder();
+            if (hit) this.ponderHit = { turn, result: hit.result };
         }
 
         const now = performance.now();

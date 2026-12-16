@@ -21,9 +21,9 @@ async function loadModule(url, threaded) {
     return mod;
 }
 
-async function loadEngine() {
-    const canUseThreads = Boolean(self.crossOriginIsolated && typeof SharedArrayBuffer !== 'undefined');
-    let fallbackReason = 'Cross-origin isolation or SharedArrayBuffer is unavailable.';
+async function loadEngine(singleThreaded) {
+    const canUseThreads = !singleThreaded && self.crossOriginIsolated && typeof SharedArrayBuffer !== 'undefined';
+    let fallbackReason = singleThreaded ? null : 'Cross-origin isolation or SharedArrayBuffer is unavailable.';
     if (canUseThreads) {
         try {
             const mod = await loadModule(new URL('./wasm/abalone_engine.js', import.meta.url), true);
@@ -132,7 +132,7 @@ function evaluate(mod, { cells, blackScore, whiteScore, player, weights }) {
 function search(mod, {
     cells, blackScore, whiteScore, player, weights, depth, maxQuiescenceDepth,
     timeBudgetMs, remainingGameMoves, tieBreak, avoidMove, rootCandidateLimit = 0,
-    checkImmediateWin, forceSerial,
+    checkImmediateWin, forceSerial, id, reportIterations,
 }) {
     return withBuffers(mod, [CELL_COUNT, FEATURE_COUNT * 8, avoidMove ? MOVE_SIZE : 0, SEARCH_RESULT_SIZE],
         (cellsPtr, weightsPtr, avoidPtr, resultPtr) => {
@@ -147,13 +147,23 @@ function search(mod, {
             }
 
             const t0 = performance.now();
-            const status = mod._wasm_search_weighted(
-                cellsPtr, blackScore, whiteScore, player, weightsPtr, depth, maxQuiescenceDepth,
-                Number(timeBudgetMs != null), Math.min(timeBudgetMs ?? 0, 0x7fffffff),
-                Number(remainingGameMoves != null), Math.min(remainingGameMoves ?? 0, 0x7fffffff),
-                Number(tieBreak === 'lexicographic'), avoidPtr, rootCandidateLimit,
-                Number(Boolean(checkImmediateWin)), Number(Boolean(forceSerial)), resultPtr, 0,
-            );
+            if (reportIterations) {
+                mod.onIteration = result => self.postMessage({
+                    id, iteration: { ...result, elapsedMs: performance.now() - t0 },
+                });
+            }
+            let status;
+            try {
+                status = mod._wasm_search_weighted(
+                    cellsPtr, blackScore, whiteScore, player, weightsPtr, depth, maxQuiescenceDepth,
+                    Number(timeBudgetMs != null), Math.min(timeBudgetMs ?? 0, 0x7fffffff),
+                    Number(remainingGameMoves != null), Math.min(remainingGameMoves ?? 0, 0x7fffffff),
+                    Number(tieBreak === 'lexicographic'), avoidPtr, rootCandidateLimit,
+                    Number(Boolean(checkImmediateWin)), Number(Boolean(forceSerial)), resultPtr, 0,
+                );
+            } finally {
+                if (reportIterations) mod.onIteration = null;
+            }
             const elapsedMs = performance.now() - t0;
             if (status !== 0) throw new Error('Wasm search failed.');
 
@@ -173,7 +183,7 @@ function search(mod, {
 self.onmessage = async (event) => {
     const { id, type } = event.data ?? {};
     try {
-        const { mod, ...engine } = await (enginePromise ??= loadEngine());
+        const { mod, ...engine } = await (enginePromise ??= loadEngine(event.data?.singleThreaded));
         let response;
         switch (type) {
             case 'init': response = engine; break;

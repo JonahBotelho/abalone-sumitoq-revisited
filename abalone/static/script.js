@@ -6,6 +6,10 @@ const DIRECTIONS = [[0, 1], [0, -1], [1, 0], [-1, 0], [1, 1], [-1, -1]];
 const CONTROLLER_HUMAN = 'human';
 const CONTROLLER_AI = 'ai';
 const session = new BrowserGameSession();
+document.addEventListener('visibilitychange', () => {
+    if (document.hidden) session.cancelPonder();
+    else if (gameStarted && !state?.paused && !agentMoveInFlight) fetchState();
+});
 
 /* Build set of valid positions */
 const VALID = [];
@@ -90,6 +94,12 @@ function updateEngineStatus() {
         pill.classList.add('thinking');
         pill.title = `WebAssembly engine (${modeTag}) is searching`;
         text.textContent = `AI Thinking… (${modeTag})`;
+        return;
+    }
+    if (session.pondering) {
+        pill.classList.add('thinking');
+        pill.title = 'The AI is considering likely replies on one background worker.';
+        text.textContent = 'AI pondering…';
         return;
     }
     if (state.engine.threaded) {
@@ -270,6 +280,7 @@ function hydrateConfigModalFromState(force = false) {
     if (colorEl) colorEl.checked = true;
 
     setConfigValue('cfg-layout', state.board_layout || 'standard');
+    document.getElementById('cfg-ponder').checked = state.ponder;
     setConfigValue('cfg-game-time', Math.floor((state.game_time_ms || 0) / 60000));
     setConfigValue('cfg-max-moves', state.max_moves ?? 500);
     setConfigValue('cfg-p1-move-limit', state.player1_time_per_turn_s ?? 30);
@@ -384,6 +395,7 @@ async function startGame() {
     const payload = {
         mode,
         human_side,
+        ponder: document.getElementById('cfg-ponder').checked,
         board_layout,
         black_ai_id,
         black_ai_depth,
@@ -1006,9 +1018,9 @@ function formatDuration(ms) {
 function renderHistory() {
     const el = document.getElementById('history-list');
 
-    /* Build a key from length + last move notation to detect changes */
-    const last = state.history.length ? state.history[state.history.length - 1].notation : '';
-    const key = `${state.history.length}:${last}`;
+    const last = state.history.at(-1);
+    const key = [state.history.length, last?.notation, last?.agent_id, last?.duration_ms,
+        last?.search?.completed_depth, last?.search?.decision_source].join(':');
     if (key === lastHistoryKey) return;
     const prevLen = parseInt(lastHistoryKey) || 0;
     lastHistoryKey = key;
@@ -1023,18 +1035,21 @@ function renderHistory() {
         const sym = e.player === BLACK ? '●' : '○';
         const symColor = e.player === BLACK ? '#555' : '#eee';
         const src = e.source === CONTROLLER_AI ? 'AI' : 'H';
+        const method = { opening_book: 'Book', ponder: 'Pondered' }[e.search?.decision_source];
+        const depth = e.search?.completed_depth > 0
+            ? `${method ? method + ' · ' : ''}Depth ${e.search.completed_depth}` : '';
         const agentLabel = e.source === CONTROLLER_AI && e.agent_label
-            ? `<span class="history-agent">${e.agent_label}</span>`
-            : '';
+            ? `<div class="history-agent"><span title="${e.agent_label}">${e.agent_label}</span>
+                <span>${depth}</span></div>` : '';
         const dur = formatDuration(e.duration_ms);
         h += `<div class="history-entry">
       <span class="history-num">${i + 1}.</span>
       <span class="history-player" style="color:${symColor}">${sym}</span>
       <span class="history-source">${src}</span>
-      ${agentLabel}
       <span class="history-move">${e.notation}</span>
       ${e.pushoff ? '<span class="history-push">dislodged!</span>' : ''}
       <span class="history-time">${dur}</span>
+      ${agentLabel}
     </div>`;
     }
     el.innerHTML = h;
@@ -1085,7 +1100,7 @@ updateEngineStatus();
 fetchState();
 openGameConfigModal();
 for (const el of document.querySelectorAll(
-    'input[name="cfg-mode"], input[name="cfg-color"], #cfg-layout, #cfg-game-time, #cfg-max-moves, #cfg-p1-move-limit, #cfg-p2-move-limit'
+    'input[name="cfg-mode"], input[name="cfg-color"], #cfg-ponder, #cfg-layout, #cfg-game-time, #cfg-max-moves, #cfg-p1-move-limit, #cfg-p2-move-limit'
 )) {
     el.addEventListener('change', () => {
         markConfigModalDirty();
@@ -1112,6 +1127,10 @@ document.addEventListener('keydown', (e) => {
 });
 setInterval(() => {
     if (!state) return;
+    if (state.engine.pondering !== session.pondering) {
+        state.engine.pondering = session.pondering;
+        updateEngineStatus();
+    }
     renderGameTimer();
     renderMoveTimers();
     if (gameStarted && !state.game_over && !state.paused) {

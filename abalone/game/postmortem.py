@@ -92,6 +92,7 @@ def play_turn(page, turn, agent, depth, budget_ms):
         time_budget_ms=budget_ms,
         avoid_move=avoid,
         remaining_game_moves=limit - turn["turn"] + 1 if limit > 0 else None,
+        use_opening_book=turn["turn"] <= 3,
     )
     result = choose_move_with_info(
         read_board(turn["cells"]), COLORS[turn["side"]], config=config, agent=agent

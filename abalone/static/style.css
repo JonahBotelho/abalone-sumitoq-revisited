@@ -367,8 +367,25 @@ body {
 .history-entry {
   padding: 3px 0;
   display: flex;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 3px 6px;
   border-bottom: 1px solid #1a2535;
+}
+
+.history-agent {
+  flex: 0 0 100%;
+  min-width: 0;
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  color: #8ea7ba;
+  font: 13px/1.4 system-ui, sans-serif;
+  white-space: nowrap;
+}
+
+.history-agent span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .history-num {
@@ -663,6 +680,11 @@ svg#board text {
   flex-direction: column;
 }
 
+.config-agent-row .config-select {
+  font-size: 16px;
+  padding-right: 30px;
+}
+
 .config-radios {
   display: flex;
   flex-direction: column;
@@ -676,6 +698,13 @@ svg#board text {
   cursor: pointer;
   font-size: 18px;
   color: #c5d8e3;
+}
+
+.config-radio input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  accent-color: #4fc3f7;
+  cursor: pointer;
 }
 
 .config-radio input[type="radio"] {
