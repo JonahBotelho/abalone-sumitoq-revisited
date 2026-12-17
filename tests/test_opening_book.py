@@ -117,7 +117,8 @@ class OpeningBookTests(unittest.TestCase):
             with self.subTest(entry=entry):
                 self.assertIsNone(read_entry({key: entry}, self.board, BLACK))
         settings = book_settings(self.agent, 25)
-        for overrides in [dict(version=0), dict(weights=[]), dict(depth=18), dict(agent_id="other")]:
+        for overrides in [dict(version=1), dict(weights=[]), dict(depth=18), dict(agent_id="other"),
+                          dict(network=None), dict(network="0" * 16)]:
             book = {"settings": settings | overrides, "entries": {key: {"score": 0, "move": move}}}
             with patch("abalone.ai.openings.load_book", return_value=book):
                 self.assertIsNone(lookup_opening(self.board, BLACK, self.agent, self.resolved))

@@ -95,6 +95,7 @@ if (!isMainThread) {
             assert.equal(await session._bookResult(agent, 25, 80, {}), null);
             assert.equal(await session._bookResult({ ...agent, tie_break: 'first' }, 25, 80, null), null);
             assert.equal(await session._bookResult({ ...agent, weights: [] }, 25, 80, null), null);
+            assert.equal(await session._bookResult({ ...agent, network: null }, 25, 80, null), null);
             assert.equal(await session._bookResult(agent, 1, 80, null), null);
             const book = session.openingBook;
             const key = `${BLACK}:0:0:${session.cells.join('')}`;

@@ -10,6 +10,7 @@ DEFAULT_OUTPUT = REPO_ROOT / "abalone" / "static" / "agents.json"
 sys.path.insert(0, str(REPO_ROOT))
 
 from abalone.ai.heuristics import FEATURE_ORDER
+from abalone.ai.network import network_fingerprint
 from abalone.ai.registry import (
     ALL_AGENTS,
     DEFAULT_BLACK_AI_ID,
@@ -30,6 +31,7 @@ def export_agents(output: Path = DEFAULT_OUTPUT) -> None:
     for agent in agents:
         weights = get_agent_weights(agent["id"])
         agent["weights"] = [weights[feature] for feature in FEATURE_ORDER]
+        agent["network"] = network_fingerprint(agent["weights"])
 
     payload = {
         "feature_order": FEATURE_ORDER,

@@ -276,6 +276,7 @@ init_tables_impl(void)
     }
 
     init_move_catalog();
+    nnue_load_default();
 #ifdef _WIN32
     QueryPerformanceFrequency(&g_timer_frequency);
 #if defined(_MSC_VER) && defined(_M_X64)
