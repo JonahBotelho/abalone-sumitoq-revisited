@@ -165,7 +165,7 @@
       "id": "tournament-belgian-3",
       "label": "Tournament: Belgian Daisy 3",
       "max_quiescence_depth": 9,
-      "network": "f07a5fe200522aff",
+      "network": "9de26ef9f2f861ea",
       "owner": "Tournament",
       "tie_break": "lexicographic",
       "weights": [

@@ -4,20 +4,23 @@
 
 ## Results
 
-All matches below paired every random opening with colors reversed and spread the openings over the three layouts. Every game used `tournament-belgian-3` with the same weights, search and settings, with the network on for one side only. A win scores one point, and games that reach the 120-ply limit are scored by captures. Elo intervals are 95%. The test machine was a laptop with an Intel Core i7-13650HX (14 cores, 20 threads) running Windows 11 and CPython 3.13.
+All matches below paired every random opening with colors reversed and spread the openings over the three layouts. Every game used `tournament-belgian-3` with the same weights, search and settings, and differed only in the network. A win scores one point, and games that reach the 120-ply limit are scored by captures. Elo intervals are 95%. The test machine was a laptop with an Intel Core i7-13650HX (14 cores, 20 threads) running Windows 11 and CPython 3.13.
 
 | Match | Games | Wins | Draws | Losses | Elo |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Network vs none, 1 s per move, 2 threads each | 80 | 76 | 2 | 2 | +564 [+436, +1200] |
-| 1.75M-position trial vs none, 300 ms per move, 1 thread each | 120 | 110 | 7 | 3 | +497 [+405, +677] |
-| 1.2M-position trial vs none, fixed depth 7 | 120 | 118 | 2 | 0 | +830 [+678, +1200] |
-| Network vs 1.75M-position trial, fixed depth 7 | 200 | 68 | 73 | 59 | +16 [−23, +54] |
+| Generation 2 vs generation 1, 1 s per move, 2 threads each | 120 | 59 | 43 | 18 | +124 [+75, +178] |
+| Generation 2 vs generation 1, fixed depth 7 | 200 | 89 | 67 | 44 | +80 [+41, +121] |
+| Generation 1 vs no network, 1 s per move, 2 threads each | 80 | 76 | 2 | 2 | +564 [+436, +1200] |
+| 1.75M-position trial vs no network, 300 ms per move, 1 thread each | 120 | 110 | 7 | 3 | +497 [+405, +677] |
+| 1.2M-position trial vs no network, fixed depth 7 | 120 | 118 | 2 | 0 | +830 [+678, +1200] |
+| Generation 1 vs 1.75M-position trial, fixed depth 7 | 200 | 68 | 73 | 59 | +16 [−23, +54] |
+| Generation 2 data only vs generation 1, fixed depth 7 | 200 | 79 | 54 | 67 | +21 [−20, +63] |
 
-At one second per move the side with the network won all 52 Belgian Daisy and German Daisy games and scored 24 wins, 2 draws and 2 losses on the standard layout. It also completed deeper searches on average (14.5 against 13.4 plies). Each evaluation costs more, and one thread searches about 2.07 million nodes per second instead of 2.60 million. The searches still finished deeper at both time limits, which suggests that the better scores order and prune moves more effectively.
+**Generation 1** was trained on 4,363,220 positions from 38,146 self-play games, generated in 3.5 hours on 18 processes at depth 8 without a network. It cut the holdout error of the plain evaluation from 0.0409 to 0.0315. At one second per move it won all 52 Belgian Daisy and German Daisy games against the same preset without a network, and scored 24 wins, 2 draws and 2 losses on the standard layout. It also completed deeper searches on average (14.5 against 13.4 plies). Each evaluation costs more, and one thread searches about 2.07 million nodes per second instead of 2.60 million. The searches still finished deeper at both time limits, which suggests that the better scores order and prune moves more effectively. The trial networks used the first 1.2 and 1.75 million positions of the same run.
+
+**Generation 2 is the shipped network.** A second 3.5-hour run used the generation 1 engine and produced 3,172,335 positions from 26,156 games. Training on both runs together (7,535,555 positions) beat generation 1 at fixed depth and at one second per move, where it led on every layout: +228 Elo on Belgian Daisy, +108 on German Daisy and +53 on the standard layout. The same training on the second run alone was not significantly better, so later generations should keep the earlier data.
 
 Fixed-depth games measure the evaluation alone. Control matches with the same setting on both sides scored exactly 50% (15–10–15 without the network and 14–12–14 with it), which confirms that colors and openings were balanced.
-
-The shipped network was trained on 4,363,220 positions from 38,146 self-play games, generated in 3.5 hours on 18 processes at depth 8 without a network. It cut the holdout error of the plain evaluation from 0.0409 to 0.0315. The trial networks used the first 1.2 and 1.75 million positions of the same run. Going from 1.75 to 4.36 million positions gave a small gain at fixed depth that is not yet significant.
 
 ## How the engine uses it
 
@@ -94,8 +97,8 @@ Earlier experiments chose the settings. With depth 7 searches and only λ change
 ## Retraining
 
 ```bash
-python scripts/network_selfplay.py runs/data --depth 8 --hours 3.5 --jobs 18
-python scripts/train_network.py runs/data --out abalone/ai/networks/tournament-belgian-3.bin
+python scripts/network_selfplay.py runs/data_g3 --depth 8 --hours 3.5 --jobs 18 --seed-base 1000000
+python scripts/train_network.py runs/data_g1 runs/data_g2 runs/data_g3 --out abalone/ai/networks/tournament-belgian-3.bin
 python scripts/embed_network.py abalone/ai/networks/tournament-belgian-3.bin
 python setup.py build_ext --inplace --force
 python scripts/build_wasm.py
@@ -103,4 +106,4 @@ python scripts/build_opening_book.py --depth 25 --budget-ms 120000
 python -m unittest discover -s tests -v
 ```
 
-Data from a network-enabled engine (the default) trains the next generation. `--no-network` searches with the weighted evaluation alone. Changing the `tournament-belgian-3` weights detaches the network until it is retrained against the new weights.
+Data from a network-enabled engine (the default) trains the next generation. Pass every generation's data directory to the trainer, because the newest run alone trained a weaker network. `--no-network` searches with the weighted evaluation alone. Changing the `tournament-belgian-3` weights detaches the network until it is retrained against the new weights.
