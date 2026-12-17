@@ -166,6 +166,7 @@ _build_preset(
 ### Search Behavior
 
 - For a deep timed game, choose **Tournament: Belgian Daisy 3** on any layout, set the AI's depth to **25** and give it **5 seconds per turn**. The preset still defaults to depth 11. Give high caps a time limit because completing an untimed search can take much longer.
+- `tournament-belgian-3` adds a small learned network to its weighted evaluation in both the native and browser engines. At one second per move it won 76 of 80 games against the same preset without the network. See [evaluation network](docs/evaluation-network.md).
 - Unseeded human games can use the local opening book for `tournament-belgian-3` at depth 11 or higher. The engine checks the exact position, settings and move legality. AI matches keep their random Black opening, seeded via `--seed` in benchmarks.
 - During timed human games in the browser, the AI can think during your turn. The setup dialog lets you switch this off. A correct prediction can save the next search. The move history shows the depth reached and identifies book and pondered moves.
 - Live turns use iterative deepening with selective alpha-beta search and bounded quiescence. The depth is a cap. The engine reports its last completed iteration and may return sooner if time runs out. See [engine performance](docs/engine-performance.md) for measurements and limitations.
@@ -238,12 +239,16 @@ abalone/
   static/               # Static browser app (index.html, script.js, session.js, engine-worker.js, agents.json, wasm/)
 docs/
   benchmarking-and-tuning.md  # Match, duel, gauntlet, adaptive tuning, and native benchmark guide
+  evaluation-network.md       # Learned evaluation: design, results, and retraining
   state-space-and-api.md      # Position-list formats, Python Board API, and HTTP /api/* reference
 scripts/
   build_exe.py          # Build and verify standalone SumitoQ.exe via SumitoQ.spec
   build_wasm.py         # Compile MT/ST Wasm bundles and refresh agents.json
   export_agents.py      # Export registry metadata and weights to abalone/static/agents.json
   benchmark_native.py   # Replay & paired timing comparison across native builds
+  network_selfplay.py   # Self-play data for the evaluation network
+  train_network.py      # Train the network and write its blob (needs PyTorch)
+  embed_network.py      # Compile a network blob into the shared engine
 tests/
   fixtures/state_space/ # Ordered Test1..Test8 .input, .board, and .move fixtures
   test_*.py             # Rules, search, session, tuning, runtime imports, and parity tests
@@ -256,10 +261,10 @@ vercel.json             # Static deployment root & COOP/COEP/Wasm headers
 
 ## Testing & Parity Verification
 
-After changing the shared C engine (`abalone/_native_src/*`), heuristic feature definitions (`abalone/ai/heuristics.py`), presets (`abalone/ai/presets.py`), or registry (`abalone/ai/registry.py`), rebuild both targets and run the parity suites (Node.js 22.7+ required for Wasm parity):
+After changing the shared C engine (`abalone/_native_src/*`), heuristic feature definitions (`abalone/ai/heuristics.py`), presets (`abalone/ai/presets.py`), registry (`abalone/ai/registry.py`), or network (`abalone/ai/networks/*`), rebuild both targets and run the parity suites (Node.js 22.7+ required for Wasm parity):
 
 ```bash
-python setup.py build_ext --inplace
+python setup.py build_ext --inplace --force
 python scripts/build_wasm.py
 python -m unittest tests.test_native_parity tests.test_wasm_parity -v
 python -m unittest discover -s tests -v
@@ -268,5 +273,6 @@ python -m unittest discover -s tests -v
 ## Reference Guides
 
 - [Benchmarking & Adaptive Tuning](docs/benchmarking-and-tuning.md) — `run.py match`, `run.py duel`, gauntlets, checkpointed tuning, `run.py profile`, and `scripts/benchmark_native.py`.
+- [Evaluation Network](docs/evaluation-network.md) — architecture, training data, match results, and how to retrain the learned evaluation.
 - [State-Space Tooling & Local API](docs/state-space-and-api.md) — `.input`/`.board`/`.move` formats, Python `Board` / `generate_legal_moves` usage, and `/api/*` endpoint specification.
 - [AGENTS.md](AGENTS.md) — Engine invariants, native/Wasm sync policy, and contributor constraints.

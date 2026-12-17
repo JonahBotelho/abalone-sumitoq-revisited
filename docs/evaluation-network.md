@@ -1,0 +1,106 @@
+# Evaluation network
+
+`tournament-belgian-3` adds a small learned correction to its weighted evaluation. The network was trained on self-play positions searched by the engine itself, and it runs inside the same shared C engine in the native extension and both Wasm bundles.
+
+## Results
+
+All matches below paired every random opening with colors reversed and spread the openings over the three layouts. Every game used `tournament-belgian-3` with the same weights, search and settings, with the network on for one side only. A win scores one point, and games that reach the 120-ply limit are scored by captures. Elo intervals are 95%. The test machine was a laptop with an Intel Core i7-13650HX (14 cores, 20 threads) running Windows 11 and CPython 3.13.
+
+| Match | Games | Wins | Draws | Losses | Elo |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Network vs none, 1 s per move, 2 threads each | 80 | 76 | 2 | 2 | +564 [+436, +1200] |
+| 1.75M-position trial vs none, 300 ms per move, 1 thread each | 120 | 110 | 7 | 3 | +497 [+405, +677] |
+| 1.2M-position trial vs none, fixed depth 7 | 120 | 118 | 2 | 0 | +830 [+678, +1200] |
+| Network vs 1.75M-position trial, fixed depth 7 | 200 | 68 | 73 | 59 | +16 [−23, +54] |
+
+At one second per move the side with the network won all 52 Belgian Daisy and German Daisy games and scored 24 wins, 2 draws and 2 losses on the standard layout. It also completed deeper searches on average (14.5 against 13.4 plies). Each evaluation costs more, and one thread searches about 2.07 million nodes per second instead of 2.60 million. The searches still finished deeper at both time limits, which suggests that the better scores order and prune moves more effectively.
+
+Fixed-depth games measure the evaluation alone. Control matches with the same setting on both sides scored exactly 50% (15–10–15 without the network and 14–12–14 with it), which confirms that colors and openings were balanced.
+
+The shipped network was trained on 4,363,220 positions from 38,146 self-play games, generated in 3.5 hours on 18 processes at depth 8 without a network. It cut the holdout error of the plain evaluation from 0.0409 to 0.0315. The trial networks used the first 1.2 and 1.75 million positions of the same run. Going from 1.75 to 4.36 million positions gave a small gain at fixed depth that is not yet significant.
+
+## How the engine uses it
+
+The weighted evaluation still does most of the work. The network looks at the 61 cells from the evaluating side's view and returns a correction in score units, which is added to the weighted score:
+
+```text
+score = weighted_evaluation(board) + network(own marbles, opposing marbles)
+```
+
+The network has 122 inputs (own and opposing marble on each cell), one hidden layer of 128 units with a clipped ReLU, and one output. All engine arithmetic is integer:
+
+| Part | Storage | Scale |
+| --- | --- | --- |
+| Input weights and hidden bias | `int16` | 127 per unit |
+| Hidden activation | clipped to 0..127 | 127 per unit |
+| Output weights | `int16` | 4096 per unit |
+| Output bias | `int32` | 127 × 4096 per unit |
+| Final score | output × `scale` | one marble = 42225.031 score units |
+
+Each side's half of the hidden layer depends only on that side's marbles, so the search caches the two partial sums by bitboard in its per-search evaluation cache. The native build sums them with SSE2 and the Wasm build with plain C. Both produce the same integers, so native and browser results stay identical.
+
+The blob stores the nine paired weights it was trained against. A search adds the network only when its own weights equal those nine values, which today means `tournament-belgian-3` alone. Every other preset searches exactly as before. The `SEARCH_NNUE` feature bit (4096) turns the network on or off for all searches.
+
+`evaluate_weighted` reports the same score the search uses, so analysis and tests see the network term too.
+
+## Files
+
+| Path | Role |
+| --- | --- |
+| `abalone/ai/networks/tournament-belgian-3.bin` | Source blob |
+| `abalone/_native_src/network.h` | Generated C array compiled into every build |
+| `abalone/_native_src/eval.c` | Loader, cache and integer evaluation |
+| `abalone/ai/network.py` | `network_fingerprint(weights)`, used by the opening book and `agents.json` |
+| `scripts/network_selfplay.py` | Self-play data generator |
+| `scripts/train_network.py` | Trainer and blob writer (needs PyTorch) |
+| `scripts/embed_network.py` | Writes `network.h` from a blob |
+| `tests/test_network.py` | Embedding, fingerprint, pure-Python reference and search checks |
+
+The fingerprint is a 64-bit FNV-1a hash of the blob. The opening book and each exported agent record it, and the browser uses a book only when its fingerprint matches the agent's, so a new network never plays from a book searched with an older one.
+
+## Blob format (version 2)
+
+All values are little-endian.
+
+| Field | Type |
+| --- | --- |
+| Magic `ABNN` | 4 bytes |
+| Version (2), hidden size | 2 × `u32` |
+| Scale | `f64` |
+| Paired weights in `FEATURE_ORDER` | 9 × `f64` |
+| Input weights `[side][cell][hidden]`, side 0 own, side 1 opposing, cells in `ORDERED_VALID_POSITIONS` order | `int16` |
+| Hidden bias | `hidden` × `int16` |
+| Output weights | `hidden` × `int16` |
+| Output bias | `i32` |
+
+## Training data
+
+`scripts/network_selfplay.py` plays complete games on all three layouts. Each worker uses one thread and a fixed depth (8 by default). One move in ten is random for variety, and those positions are not saved. Positions where the chosen move ejects a marble, or that follow an ejection, are skipped because their score depends on the capture rather than the shape.
+
+Each saved sample holds the 61 cells, the side to move, the capture counts, the search score, the weighted evaluation without the network, the ply and, once the game ends, the mover's result (1, ½ or 0).
+
+## Training
+
+`scripts/train_network.py` fits the correction so that the weighted evaluation plus the network predicts
+
+```text
+target = λ · sigmoid(search_score / K) + (1 − λ) · result
+```
+
+where `K` is fitted to the data (about 22,000 score units). The trainer uses all 12 symmetries of the hexagon and both points of view, holds out 2% of positions, and runs the last two epochs with every parameter rounded as the engine rounds it. The written blob therefore reproduces the trained network exactly.
+
+Earlier experiments chose the settings. With depth 7 searches and only λ changed, λ = 0.5 beat λ = 0.75 by about 80 Elo, λ = 1.0 lost 120 Elo to λ = 0.75, and λ = 0.25 tied λ = 0.5. λ = 0.4 is the default. A 256-unit hidden layer scored +17 Elo [−34, +70] against 128 units at fixed depth, which was not enough to justify the slower evaluation.
+
+## Retraining
+
+```bash
+python scripts/network_selfplay.py runs/data --depth 8 --hours 3.5 --jobs 18
+python scripts/train_network.py runs/data --out abalone/ai/networks/tournament-belgian-3.bin
+python scripts/embed_network.py abalone/ai/networks/tournament-belgian-3.bin
+python setup.py build_ext --inplace --force
+python scripts/build_wasm.py
+python scripts/build_opening_book.py --depth 25 --budget-ms 120000
+python -m unittest discover -s tests -v
+```
+
+Data from a network-enabled engine (the default) trains the next generation. `--no-network` searches with the weighted evaluation alone. Changing the `tournament-belgian-3` weights detaches the network until it is retrained against the new weights.

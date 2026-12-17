@@ -164,15 +164,15 @@ This is an offline experiment that can take several hours. The script saves each
 
 ## Opening book
 
-The published book contains 179 positions searched to depth 25. These cover the first move as Black and a response as White to each of the 176 legal Black openings across all layouts. Offline generation took about 31 minutes and searched 78.6 billion nodes. All 179 completed the requested depth.
+The published book contains 179 positions searched to depth 25 with the [evaluation network](evaluation-network.md). These cover the first move as Black and a response as White to each of the 176 legal Black openings across all layouts. Offline generation on a Core i7-13650HX laptop took about 46 minutes and searched 91.7 billion nodes. All 179 completed the requested depth. The first book, searched without the network, took 31 minutes and 78.6 billion nodes.
 
 | Layout | Black's book move | Possible first moves covered as White | Offline time for Black's first move |
 | --- | --- | ---: | ---: |
-| Standard | `3:a1d4` | 44 | 2.39 s |
-| Belgian Daisy | `3:i9f6` | 52 | 8.78 s |
-| German Daisy | `2:c3e3` | 80 | 16.02 s |
+| Standard | `3:a4d4` | 44 | 7.37 s |
+| Belgian Daisy | `3:a1d4` | 52 | 19.74 s |
+| German Daisy | `2:g9e7` | 80 | 15.03 s |
 
-The book stores the exact side to move, scores and board. A lookup checks the agent, weights, tie break, quiescence settings, requested depth and legality. An approaching game limit, a repeated move to avoid, a seeded opening or an analysis request for root alternatives skips the book. The human-play clients use it automatically for compatible searches. AI matches and direct engine timing bypass it.
+The book stores the exact side to move, scores and board. A lookup checks the agent, weights, network fingerprint, tie break, quiescence settings, requested depth and legality. An approaching game limit, a repeated move to avoid, a seeded opening or an analysis request for root alternatives skips the book. The human-play clients use it automatically for compatible searches. AI matches and direct engine timing bypass it.
 
 A book entry reports the **offline** completed depth and zero live search nodes. It can exceed the requested depth. Missing, stale or malformed entries fall back to the usual move selection.
 

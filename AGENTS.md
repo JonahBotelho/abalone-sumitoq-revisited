@@ -21,11 +21,13 @@ Maintain playable Abalone in the terminal and browser, with a shared local minim
 
 **Single C source of truth.** Keep engine rules, move generation, evaluation, and search in `abalone/_native_src/` (`common.h`, `tables.c`, `movegen.c`, `eval.c`, `search.c`). Never duplicate or fork that logic between native C and WebAssembly. Wire new engine capabilities into `module.c` and `wasm_api.c` as appropriate for their callers.
 
-**Mandatory rebuild and parity checklist.** Complete all three steps whenever `abalone/_native_src/*`, `abalone/ai/heuristics.py`, `abalone/ai/presets.py`, or `abalone/ai/registry.py` changes.
+**Mandatory rebuild and parity checklist.** Complete all three steps whenever `abalone/_native_src/*`, `abalone/ai/heuristics.py`, `abalone/ai/presets.py`, `abalone/ai/registry.py` or `abalone/ai/networks/*` changes. After replacing a network blob, first run `python scripts/embed_network.py abalone/ai/networks/tournament-belgian-3.bin`.
 
-1. Rebuild the native CPython extension with `python setup.py build_ext --inplace`.
+1. Rebuild the native CPython extension with `python setup.py build_ext --inplace --force`. Headers such as `network.h` do not trigger a rebuild on their own.
 2. Rebuild both Wasm bundles and re-export `agents.json` with `python scripts/build_wasm.py`.
 3. Run both parity suites with `python -m unittest tests.test_native_parity tests.test_wasm_parity -v`. Use an environment where both Wasm engines execute.
+
+**Evaluation network.** `network.h` compiles one small network into every build. The engine adds its integer output to the weighted evaluation only when a search's weights equal the nine weights stored in the blob, which are currently those of `tournament-belgian-3`. Changing those weights detaches the network until it is retrained. A new blob also needs a new opening book, because the book records the network fingerprint. See [docs/evaluation-network.md](docs/evaluation-network.md).
 
 **Hosting and threading.** The multi-threaded `abalone_engine.wasm` requires cross-origin isolation through `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`. Both `vercel.json` and `abalone/game/server.py` set these headers. `engine-worker.js` falls back to `abalone_engine_st.wasm` when `SharedArrayBuffer` is unavailable.
 
@@ -51,7 +53,7 @@ Preserve these constraints when working on the engine and hosting.
 
 | Path | Responsibility |
 | --- | --- |
-| `abalone/_native_src/` | Shared C core in `common.h`, `tables.c`, `movegen.c`, `eval.c`, and `search.c` |
+| `abalone/_native_src/` | Shared C core in `common.h`, `tables.c`, `movegen.c`, `eval.c`, and `search.c`, with the generated `network.h` |
 | `abalone/_native_src/module.c` | CPython binding for `abalone._native`, used by the CLI, `state`, `match`, `duel`, adaptive tuning, and Python tests |
 | `abalone/_native_src/wasm_api.c` | WebAssembly binding for `abalone/static/wasm/abalone_engine.wasm` (primary, built with `-pthread`) and `abalone/static/wasm/abalone_engine_st.wasm` (single-threaded fallback) |
 | `abalone/native.py` | Python interface for native legal move generation, evaluation, and search |
@@ -60,7 +62,8 @@ Preserve these constraints when working on the engine and hosting.
 | `abalone/game/` | Python board, move input validation, session and mode config, terminal gameplay, and HTTP server with static assets and JSON routes |
 | `abalone/state_space.py` | Position-list expansion, verification, and file I/O with fixtures in `tests/fixtures/state_space/` |
 | `abalone/static/` | UI in `index.html`, `script.js`, and `style.css`, browser session in `session.js`, Web Worker in `engine-worker.js`, exported presets in `agents.json`, and the two engines under `wasm/` |
-| `scripts/` | `build_wasm.py` builds both Wasm engines, `build_exe.py` packages and verifies `dist/SumitoQ.exe`, `export_agents.py` serializes the Python registry, and `benchmark_native.py` compares native builds |
+| `abalone/ai/networks/` | Source blob of the compiled-in evaluation network |
+| `scripts/` | `build_wasm.py` builds both Wasm engines, `build_exe.py` packages and verifies `dist/SumitoQ.exe`, `export_agents.py` serializes the Python registry, `benchmark_native.py` compares native builds, and `network_selfplay.py`, `train_network.py` and `embed_network.py` produce the evaluation network |
 | `vercel.json` | Serves `abalone/static` with isolation headers and the Wasm MIME type |
 
 ## Build & Artifact Packaging
