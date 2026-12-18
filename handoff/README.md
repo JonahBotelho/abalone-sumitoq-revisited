@@ -1,0 +1,18 @@
+# Handoff notes
+
+Short records of finished work, so anyone picking the project up, person or AI, knows what exists, what was measured and what was already tried.
+
+Add one file per finished step, named `YYYY-MM-DD-topic.md`. Each file should cover:
+
+- what changed and on which branch or commit
+- the numbers behind each decision, with game counts and Elo intervals
+- what was tried and ruled out, so nobody repeats it
+- how to reproduce or rebuild it, and the gotchas
+
+Longer reference material belongs in [docs/](../docs/). Link to it from here instead of copying it.
+
+## Index
+
+| Date | Topic | Branch |
+| --- | --- | --- |
+| 2026-12-18 | [Learned evaluation network for `tournament-belgian-3`](2026-12-18-learned-eval.md) | `feat/learned-eval` |
