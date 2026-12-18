@@ -3,6 +3,7 @@
 - **Date:** 18 December 2026
 - **Branch:** `feat/learned-eval`, five commits on top of `master` at `a61535f`. It is pushed but has no pull request and is not merged.
 - **Full write-up:** [docs/evaluation-network.md](../docs/evaluation-network.md)
+- **Status:** 151 tests pass (1 skipped) at the branch head. The native build and both Wasm bundles carry generation 3.
 
 ## Summary
 
@@ -52,7 +53,12 @@ The engine overhaul from `perf/engine-overhaul` was merged as pull request #1. I
 | `scripts/train_network.py` | Trainer and blob writer (needs PyTorch, CPU is fine) |
 | `tests/test_network.py` | Embedding, fingerprint, pure-Python reference and search checks |
 
-The opening book (settings version 2) and every exported agent record the network fingerprint. The browser uses a book only when the fingerprint matches, so a stale book is ignored.
+The opening book (settings version 2) and every exported agent in `agents.json` record the network fingerprint. The browser uses a book only when the fingerprint matches, so a stale book is ignored.
+
+- `tests/test_opening_book.py` treats a book with a missing or different network as stale.
+- `tests/browser_search.mjs` checks that the browser skips such a book.
+
+Earlier fingerprints were `f07a5fe200522aff` for generation 1 and `9de26ef9f2f861ea` for generation 2.
 
 ## Training data and training
 
@@ -87,12 +93,19 @@ These tests were played with colors swapped on every opening (4 random plies), a
 | 1.2M-position trial vs no network, depth 7 | 120 | +118 =2 −0 | +830 [+678, +1200] |
 | 1.75M-position trial vs no network, 300 ms | 120 | +110 =7 −3 | +497 [+405, +677] |
 | Gen 1 vs no network, 1 s | 80 | +76 =2 −2 | +564 [+436, +1200] |
+| Gen 1 vs 1.75M-position trial, depth 7 | 200 | +68 =73 −59 | +16 [−23, +54] |
 | Gen 2 vs gen 1, depth 7 | 200 | +89 =67 −44 | +80 [+41, +121] |
 | Gen 2 vs gen 1, 1 s | 120 | +59 =43 −18 | +124 [+75, +178] |
 | Gen 3 vs gen 2, depth 7 | 200 | +73 =76 −51 | +38 [+1, +77] |
 | Gen 3 vs gen 2, 1 s (two batches) | 240 | +84 =91 −65 | +28 [−7, +63] |
 
 Control matches (same setting on both sides) scored exactly 50%.
+
+**By layout:**
+
+- **Gen 1 vs no network, 1 s:** won all 52 Belgian Daisy and German Daisy games, and went +24 =2 −2 on standard. Average depth was 14.52 against 13.42.
+- **Gen 2 vs gen 1, 1 s:** +228 Elo on Belgian Daisy, +108 on German Daisy and +53 on standard.
+- **Gen 3 vs gen 2, 1 s:** two batches with different openings scored +43 =48 −29 (+41 [−7, +90]) and +41 =43 −36 (+14). The table shows them combined.
 
 ### Against other presets (overfitting check)
 
@@ -165,6 +178,7 @@ Train candidates to a separate path and test them against the shipped blob befor
 ## Gotchas
 
 - **Changing the `tournament-belgian-3` weights silently detaches the network.** The search then runs without it until a network is retrained against the new weights.
+- **The engine is compiled for at most 128 hidden units.** `NNUE_HIDDEN` in `abalone/_native_src/common.h` is 128, and the loader rejects larger blobs. A bigger network means raising it and rebuilding native and Wasm. The 256-unit test used a separate build.
 - **Any new blob needs:**
   - `embed_network.py`;
   - a native build with `--force`, because `network.h` changes are not detected otherwise;
