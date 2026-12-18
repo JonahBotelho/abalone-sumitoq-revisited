@@ -8,6 +8,8 @@ All matches below paired every random opening with colors reversed and spread th
 
 | Match | Games | Wins | Draws | Losses | Elo |
 | --- | ---: | ---: | ---: | ---: | ---: |
+| Generation 3 vs generation 2, 1 s per move, 2 threads each | 240 | 84 | 91 | 65 | +28 [−7, +63] |
+| Generation 3 vs generation 2, fixed depth 7 | 200 | 73 | 76 | 51 | +38 [+1, +77] |
 | Generation 2 vs generation 1, 1 s per move, 2 threads each | 120 | 59 | 43 | 18 | +124 [+75, +178] |
 | Generation 2 vs generation 1, fixed depth 7 | 200 | 89 | 67 | 44 | +80 [+41, +121] |
 | Generation 1 vs no network, 1 s per move, 2 threads each | 80 | 76 | 2 | 2 | +564 [+436, +1200] |
@@ -15,10 +17,30 @@ All matches below paired every random opening with colors reversed and spread th
 | 1.2M-position trial vs no network, fixed depth 7 | 120 | 118 | 2 | 0 | +830 [+678, +1200] |
 | Generation 1 vs 1.75M-position trial, fixed depth 7 | 200 | 68 | 73 | 59 | +16 [−23, +54] |
 | Generation 2 data only vs generation 1, fixed depth 7 | 200 | 79 | 54 | 67 | +21 [−20, +63] |
+| 256 vs 128 hidden units on generation 3 data, 1 s per move | 120 | 39 | 44 | 37 | +6 [−44, +56] |
+| 256 vs 128 hidden units on generation 3 data, fixed depth 7 | 200 | 72 | 78 | 50 | +38 [+1, +77] |
 
 **Generation 1** was trained on 4,363,220 positions from 38,146 self-play games, generated in 3.5 hours on 18 processes at depth 8 without a network. It cut the holdout error of the plain evaluation from 0.0409 to 0.0315. At one second per move it won all 52 Belgian Daisy and German Daisy games against the same preset without a network, and scored 24 wins, 2 draws and 2 losses on the standard layout. It also completed deeper searches on average (14.5 against 13.4 plies). Each evaluation costs more, and one thread searches about 2.07 million nodes per second instead of 2.60 million. The searches still finished deeper at both time limits, which suggests that the better scores order and prune moves more effectively. The trial networks used the first 1.2 and 1.75 million positions of the same run.
 
-**Generation 2 is the shipped network.** A second 3.5-hour run used the generation 1 engine and produced 3,172,335 positions from 26,156 games. Training on both runs together (7,535,555 positions) beat generation 1 at fixed depth and at one second per move, where it led on every layout: +228 Elo on Belgian Daisy, +108 on German Daisy and +53 on the standard layout. The same training on the second run alone was not significantly better, so later generations should keep the earlier data.
+**Generation 2** came from a second 3.5-hour run that used the generation 1 engine and produced 3,172,335 positions from 26,156 games. Training on both runs together (7,535,555 positions) beat generation 1 at fixed depth and at one second per move, where it led on every layout: +228 Elo on Belgian Daisy, +108 on German Daisy and +53 on the standard layout. The same training on the second run alone was not significantly better, so later generations keep the earlier data.
+
+**Generation 3 is the shipped network.** A third run with the generation 2 engine produced 3,053,261 positions from 25,041 games, and the network was trained on all three runs (10,588,816 positions). It beat generation 2 by 38 Elo at fixed depth. At one second per move, two batches of 120 games with different openings scored +43 =48 −29 and +41 =43 −36, together +28 Elo. That interval still includes zero, but both tests favor generation 3. Each generation gained less than the one before.
+
+A 256-unit network trained on the same data won at fixed depth but completed about half a ply less at one second per move (13.5 against 14.2) and tied the 128-unit network, so the engine keeps 128 units.
+
+### Against other presets
+
+Self-play can teach a network to beat only its own copies. To check this, `tournament-belgian-3` played four other presets with and without generation 3, using the same 20 random openings per opponent, colors reversed and 300 ms per move with two threads each. The opponents never use the network, because their weights differ.
+
+| Opponent | With network | Without network |
+| --- | ---: | ---: |
+| `tournament-standard` | +36 =4 −0 | +20 =4 −16 |
+| `tournament-german-3` | +40 =0 −0 | +26 =7 −7 |
+| `tournament-belgian-2` | +38 =1 −1 | +27 =6 −7 |
+| `kyle` | +34 =6 −0 | +25 =5 −10 |
+| **Total (160 games)** | **+148 =11 −1 (96%)** | **+98 =22 −40 (68%)** |
+
+With the network, the only loss came on the standard layout, and every Belgian Daisy and German Daisy game was won. Without it, the preset lost 40 games, half of them on the standard layout.
 
 Fixed-depth games measure the evaluation alone. Control matches with the same setting on both sides scored exactly 50% (15–10–15 without the network and 14–12–14 with it), which confirms that colors and openings were balanced.
 
@@ -92,7 +114,7 @@ target = λ · sigmoid(search_score / K) + (1 − λ) · result
 
 where `K` is fitted to the data (about 22,000 score units). The trainer uses all 12 symmetries of the hexagon and both points of view, holds out 2% of positions, and runs the last two epochs with every parameter rounded as the engine rounds it. The written blob therefore reproduces the trained network exactly.
 
-Earlier experiments chose the settings. With depth 7 searches and only λ changed, λ = 0.5 beat λ = 0.75 by about 80 Elo, λ = 1.0 lost 120 Elo to λ = 0.75, and λ = 0.25 tied λ = 0.5. λ = 0.4 is the default. A 256-unit hidden layer scored +17 Elo [−34, +70] against 128 units at fixed depth, which was not enough to justify the slower evaluation.
+Earlier experiments chose the settings. With depth 7 searches and only λ changed, λ = 0.5 beat λ = 0.75 by about 80 Elo, λ = 1.0 lost 120 Elo to λ = 0.75, and λ = 0.25 tied λ = 0.5. λ = 0.4 is the default. Doubling the hidden layer to 256 units helped at fixed depth but not at equal time (see Results).
 
 ## Retraining
 

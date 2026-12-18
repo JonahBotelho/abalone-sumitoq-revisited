@@ -164,13 +164,13 @@ This is an offline experiment that can take several hours. The script saves each
 
 ## Opening book
 
-The published book contains 179 positions searched to depth 25 with the [evaluation network](evaluation-network.md). These cover the first move as Black and a response as White to each of the 176 legal Black openings across all layouts. Offline generation on a Core i7-13650HX laptop took about 48 minutes and searched 93 billion nodes. One position stopped at depth 24 under the two-minute budget and completed depth 25 in 12 seconds on a resumed run. The first book, searched without the network, took 31 minutes and 78.6 billion nodes.
+The published book contains 179 positions searched to depth 25 with the [evaluation network](evaluation-network.md). These cover the first move as Black and a response as White to each of the 176 legal Black openings across all layouts. Offline generation on a Core i7-13650HX laptop took about 52 minutes at below-normal priority, with a four-minute budget per position, and searched 101 billion nodes. All 179 completed the requested depth. The first book, searched without the network, took 31 minutes and 78.6 billion nodes.
 
 | Layout | Black's book move | Possible first moves covered as White | Offline time for Black's first move |
 | --- | --- | ---: | ---: |
-| Standard | `3:a4d4` | 44 | 18.72 s |
-| Belgian Daisy | `3:a1d4` | 52 | 14.25 s |
-| German Daisy | `2:g7e7` | 80 | 57.54 s |
+| Standard | `3:a5d5` | 44 | 14.87 s |
+| Belgian Daisy | `3:a1d4` | 52 | 8.26 s |
+| German Daisy | `2:g7e7` | 80 | 23.20 s |
 
 The book stores the exact side to move, scores and board. A lookup checks the agent, weights, network fingerprint, tie break, quiescence settings, requested depth and legality. An approaching game limit, a repeated move to avoid, a seeded opening or an analysis request for root alternatives skips the book. The human-play clients use it automatically for compatible searches. AI matches and direct engine timing bypass it.
 
