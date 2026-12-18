@@ -8,6 +8,9 @@ All matches below paired every random opening with colors reversed and spread th
 
 | Match | Games | Wins | Draws | Losses | Elo |
 | --- | ---: | ---: | ---: | ---: | ---: |
+| Generation 4 vs generation 3, fixed depth 7 | 200 | 50 | 90 | 60 | −17 [−53, +18] |
+| Generation 4 trained 28 epochs vs generation 3, fixed depth 7 | 200 | 61 | 78 | 61 | 0 [−38, +38] |
+| Generation 4 without generation 1 data vs generation 3, fixed depth 7 | 200 | 46 | 79 | 75 | −51 [−89, −14] |
 | Generation 3 vs generation 2, 1 s per move, 2 threads each | 240 | 84 | 91 | 65 | +28 [−7, +63] |
 | Generation 3 vs generation 2, fixed depth 7 | 200 | 73 | 76 | 51 | +38 [+1, +77] |
 | Generation 2 vs generation 1, 1 s per move, 2 threads each | 120 | 59 | 43 | 18 | +124 [+75, +178] |
@@ -26,7 +29,11 @@ All matches below paired every random opening with colors reversed and spread th
 
 **Generation 3 is the shipped network.** A third run with the generation 2 engine produced 3,053,261 positions from 25,041 games, and the network was trained on all three runs (10,588,816 positions). It beat generation 2 by 38 Elo at fixed depth. At one second per move, two batches of 120 games with different openings scored +43 =48 −29 and +41 =43 −36, together +28 Elo. That interval still includes zero, but both tests favor generation 3. Each generation gained less than the one before.
 
-A 256-unit network trained on the same data won at fixed depth but completed about half a ply less at one second per move (13.5 against 14.2) and tied the 128-unit network, so the engine keeps 128 units.
+**A fourth generation did not help.** A run with the generation 3 engine searched one ply deeper (depth 9) and produced 1,873,334 positions from 15,160 games in 3.5 hours. Trained on all four runs (12,462,150 positions), it lost to generation 3 by 17 Elo at fixed depth. Training for 28 epochs instead of 16 tied, and leaving out the generation 1 data lost by 51 Elo. Generation 3 stays, and more of the same self-play no longer pays.
+
+The search settings were tuned before the network existed, so they were checked again with generation 3. Eight single changes to the deep clocked settings each played the current settings over 400 Belgian Daisy and German Daisy games at 300 ms per move. The changes moved the RFP margin, the futility margin, the LMR divisor and the LMP move counts, each up and down. None was significant (−17 to +14 Elo). The two best together (LMR divisor 1.10, LMP keeping 5 + 1.2 d² moves) searched 0.3 plies deeper but scored −8 Elo [−24, +7] over 1,200 games on all three layouts, so the settings stay.
+
+A 256-unit network trained on the generation 3 data won at fixed depth but completed about half a ply less at one second per move (13.5 against 14.2) and tied the 128-unit network, so the engine keeps 128 units.
 
 ### Against other presets
 
@@ -124,7 +131,7 @@ python scripts/train_network.py runs/data_g1 runs/data_g2 runs/data_g3 --out aba
 python scripts/embed_network.py abalone/ai/networks/tournament-belgian-3.bin
 python setup.py build_ext --inplace --force
 python scripts/build_wasm.py
-python scripts/build_opening_book.py --depth 25 --budget-ms 120000
+python scripts/build_opening_book.py --depth 25 --budget-ms 240000
 python -m unittest discover -s tests -v
 ```
 
