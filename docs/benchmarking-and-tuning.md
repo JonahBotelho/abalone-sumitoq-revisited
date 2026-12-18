@@ -160,16 +160,16 @@ Keep a copy of the original extension before editing the engine. The paths here 
 
 Run two tests to separate computation speed from the evaluation and pruning changes.
 
-1. Hold the search depth and weights fixed. The benchmark alternates build order and checks the move, score and node count on every completed pair. The corpus includes seven positions from each layout.
+1. Hold the search depth and weights fixed. The benchmark alternates build order, rejects incomplete searches and checks the move, score and node count. The corpus includes seven positions from each layout. Use the registered weights to exercise the shipped network. The historical `tournament-belgian-3-baseline.json` vector disables it.
 
    ```bash
-   python scripts/benchmark_native.py --engine . --workers 1 paired --baseline build/before --preset tournament-belgian-3 --weights tests/fixtures/tournament-belgian-3-baseline.json --positions tests/fixtures/search_positions.jsonl --max-moves 80 --depths 10 --pairs 5 --batches 1 --output build/fixed.jsonl
+   python scripts/benchmark_native.py --engine . --workers 1 paired --baseline build/before --preset tournament-belgian-3 --positions tests/fixtures/search_positions.jsonl --max-moves 80 --depths 10 --pairs 5 --batches 1 --output build/fixed.jsonl
    ```
 
-2. Hold the clock fixed and compare the old model against the current registered model. All positions count toward the depth summary, including timeouts. Adjust `--workers` to match the machine.
+2. Hold the clock fixed and compare both engines with the same model. All positions count toward the depth summary, including timeouts. Adjust `--workers` to match the machine.
 
    ```bash
-   python scripts/benchmark_native.py --engine . --workers 11 paired --baseline build/before --preset tournament-belgian-3 --baseline-weights tests/fixtures/tournament-belgian-3-baseline.json --positions tests/fixtures/search_positions.jsonl --max-moves 80 --depths 25 --budget-ms 5000 --pairs 2 --batches 1 --output build/timed.jsonl
+   python scripts/benchmark_native.py --engine . --workers 11 paired --baseline build/before --preset tournament-belgian-3 --positions tests/fixtures/search_positions.jsonl --max-moves 80 --depths 25 --budget-ms 5000 --pairs 2 --batches 1 --output build/timed.jsonl
    ```
 
 Both tests call native search directly. This bypasses the opening book and random first move. Without `--positions`, the tool measures the three starts. Pass `--reply` to measure the response to a seeded opening instead.
@@ -189,10 +189,16 @@ For the same paired comparisons as above, save the original JS and Wasm files to
 The `match` subcommand keeps the two engines in separate processes. Only the side to move runs, with timing measured inside its process. Each pair uses one seeded opening with the colors swapped. The summary scores equal captures as draws, and the JSONL includes both clocks for checking time tiebreaks separately.
 
 ```bash
-python scripts/benchmark_native.py --engine . --workers 11 match --baseline build/before --preset tournament-belgian-3 --baseline-weights tests/fixtures/tournament-belgian-3-baseline.json --depth 25 --budget-ms 250 --max-moves 80 --seed 5401 --opening-plies 3 --pairs 32 --output build/games.jsonl
+python scripts/benchmark_native.py --engine . --workers 11 match --baseline build/before --preset tournament-belgian-3 --depth 25 --budget-ms 250 --max-moves 80 --seed 5401 --opening-plies 3 --pairs 32 --output build/games.jsonl
 ```
 
 Each layout receives 32 pairs for 192 games in total. The seed reproduces the starts. Timed searches can finish at different depths and choose different moves as thread scheduling varies.
+
+For Wasm matches, point both directories at the bundles and select `--wasm mt` or `--wasm st`. The same Python driver generates the openings, excludes repeats and validates the moves. Two persistent Node processes run the searches. Each JSONL row includes per-move timings, total nodes and depths. Search timing excludes communication with Node.
+
+```bash
+python scripts/benchmark_native.py --engine abalone/static/wasm match --wasm mt --baseline build/before/wasm --preset tournament-belgian-3 --depth 25 --budget-ms 300 --max-moves 80 --seed 5401 --opening-plies 3 --pairs 2 --output build/games-mt.jsonl
+```
 
 ### Fitting a candidate locally
 

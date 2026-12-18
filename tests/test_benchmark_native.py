@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from abalone.game.board import BLACK, WHITE
+from abalone.game.board import BLACK, WHITE, Board
 from scripts import benchmark_native as bench
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -42,27 +42,52 @@ class BenchmarkTests(unittest.TestCase):
 
     def test_paired_games_replay_the_same_opening_from_both_sides(self):
         class Engine:
-            def __init__(self):
+            def __init__(self, weights):
+                self.weights = weights
                 self.calls = []
 
-            def submit(self, fn, board, player, preset, depth, remaining, budget, weights, avoid):
-                self.calls.append((board.to_compact_token(), player, remaining, weights))
-                result = fn(board, player, preset, depth, remaining, budget, weights, avoid)
-                return SimpleNamespace(result=lambda: result)
+            def __call__(self, board, player, remaining, avoid):
+                self.calls.append((board.to_compact_token(), player, remaining))
+                return bench.timed_turn(board, player, args.preset, args.depth, remaining,
+                                        args.budget_ms, self.weights, avoid)
 
         args = SimpleNamespace(preset="tournament-belgian-3", opening_plies=3, max_moves=8,
-                               depth=2, budget_ms=1000)
-        engines = Engine(), Engine()
-        weights = (bench.read_weights(FIXTURES / "tournament-belgian-3-baseline.json"), None)
-        rows = list(bench.play_pair(args, engines, weights, "german_daisy", 5401))
+                               depth=2, budget_ms=1000, wasm=None)
+        engines = Engine(bench.read_weights(FIXTURES / "tournament-belgian-3-baseline.json")), Engine(None)
+        rows = list(bench.play_pair(args, engines, "german_daisy", 5401))
         self.assertEqual([row["candidate_side"] for row in rows], [BLACK, WHITE])
         self.assertEqual(rows[0]["opening"], rows[1]["opening"])
         self.assertEqual(len(rows[0]["opening"]), 3)
         self.assertEqual(len(rows[0]["moves"]), 5)
-        self.assertEqual(engines[0].calls[0][:3], engines[1].calls[2][:3])
-        for i, engine in enumerate(engines):
+        self.assertEqual(engines[0].calls[0], engines[1].calls[2])
+        for engine in engines:
             self.assertEqual(len(engine.calls), 5)
-            self.assertTrue(all(call[3] == weights[i] for call in engine.calls))
+        for row in rows:
+            self.assertEqual(len(row["move_ms"]), len(row["moves"]))
+            self.assertAlmostEqual(sum(row["move_ms"]), row["baseline_ms"] + row["candidate_ms"])
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required")
+    def test_wasm_match_keeps_workers_alive_and_honors_repeat_exclusion(self):
+        directory = bench.REPO_ROOT / "abalone" / "static" / "wasm"
+        board = Board()
+        board.setup_layout("standard")
+        for mode in ("mt", "st"):
+            args = SimpleNamespace(preset="tournament-belgian-3", depth=2, budget_ms=1000, wasm=mode)
+            with self.subTest(mode=mode), bench.match_player(args, directory, None) as play:
+                first = play(board, BLACK, 80, None)
+                restricted = play(board, BLACK, 80, first["move"])
+                self.assertTrue(restricted["avoidance_applied"])
+                self.assertNotEqual(restricted["move"], first["move"])
+                self.assertTrue(board.is_legal_move(restricted["move"], BLACK))
+                self.assertEqual(play(board, BLACK, 80, None)["move"], first["move"])
+
+    def test_fixed_depth_comparison_rejects_partial_pairs(self):
+        args = SimpleNamespace(baseline="old", engine="new", pairs=1, batches=1,
+                               weights=None, baseline_weights=None, depths=[10], budget_ms=None)
+        partial = [dict(layout="standard", requested_depth=10, timed_out=True, completed_depth=9)]
+        with patch.object(bench, "timing_subprocess", return_value=partial):
+            with self.assertRaisesRegex(RuntimeError, "Incomplete fixed-depth"):
+                list(bench.paired_timings(args))
 
     def test_timed_comparison_includes_searches_below_the_cap(self):
         args = SimpleNamespace(baseline="old", engine="new", pairs=1, batches=1,

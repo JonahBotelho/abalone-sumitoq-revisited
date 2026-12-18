@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { setImmediate } from 'node:timers/promises';
+import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { formatMoveNotation, INDEX_TO_POS } from '../abalone/static/session.js';
@@ -187,26 +187,33 @@ function runCase(mod, engine, testCase, index) {
     }
 }
 
-async function runSingleEngine(mode, cases, directory) {
-    const { mod, ...metadata } = await loadEngine(mode, directory);
-    return { mode, ...metadata, results: cases.map((testCase, index) => runCase(mod, mode, testCase, index)) };
-}
-
+// A match keeps one engine alive per process. Shut down its worker pool before
+// leaving Node, including after a failed case. A forced exit can race libuv.
+const workers = new Set();
+process.on('worker', worker => {
+    workers.add(worker);
+    worker.once('exit', () => workers.delete(worker));
+});
 try {
-    const { values } = parseArgs({ options: { mode: { type: 'string' }, directory: { type: 'string' } } });
-    const payload = JSON.parse(readFileSync(0, 'utf8'));
-    const response = await runSingleEngine(values.mode ?? payload.mode ?? 'mt', payload.cases, values.directory);
-    // Wait for stdout to flush before stopping the persistent pthread workers.
-    await new Promise((resolve, reject) => {
-        process.stdout.write(`${JSON.stringify(response)}\n`, error => {
-            if (error) reject(error);
-            else resolve();
-        });
-    });
-    if (response.threaded) {
-        await setImmediate();
-        process.exit(0);
+    const { values } = parseArgs({ options: {
+        mode: { type: 'string' }, directory: { type: 'string' }, stream: { type: 'boolean' },
+    } });
+    const payload = values.stream ? null : JSON.parse(readFileSync(0, 'utf8'));
+    const mode = values.mode ?? payload?.mode ?? 'mt';
+    const { mod, ...metadata } = await loadEngine(mode, values.directory);
+    if (values.stream) {
+        const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
+        for await (const line of lines) {
+            const result = runCase(mod, mode, JSON.parse(line), 0);
+            process.stdout.write(`${JSON.stringify(result)}\n`);
+        }
+    } else {
+        const results = payload.cases.map((testCase, index) => runCase(mod, mode, testCase, index));
+        process.stdout.write(`${JSON.stringify({ mode, ...metadata, results })}\n`);
     }
 } catch (error) {
-    process.stderr.write(`${error.stack ?? error}\n`, () => process.exit(1));
+    console.error(error);
+    process.exitCode = 1;
+} finally {
+    await Promise.all(Array.from(workers, worker => worker.terminate()));
 }
