@@ -23,6 +23,8 @@ REQUIRED_STATIC_FILES = (
     "wasm/abalone_engine.wasm",
     "wasm/abalone_engine_st.js",
     "wasm/abalone_engine_st.wasm",
+    "wasm/abalone_engine_st_scalar.js",
+    "wasm/abalone_engine_st_scalar.wasm",
 )
 
 

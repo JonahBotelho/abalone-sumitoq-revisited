@@ -85,9 +85,15 @@ Click **New game** again to restart with the current page settings. Close the br
 
 ### WebAssembly Bundles & Vercel Static Hosting
 
-The browser UI runs entirely client-side: `abalone/static/session.js` manages game state and delegates engine calls to `abalone/static/engine-worker.js`. When cross-origin isolation (`SharedArrayBuffer`) is available, the worker loads the multi-threaded `-pthread` Wasm build (`abalone_engine.wasm`); otherwise it falls back automatically to the single-threaded build (`abalone_engine_st.wasm`).
+The browser runs the game locally. `abalone/static/session.js` manages game state and sends engine requests to `abalone/static/engine-worker.js`. The worker checks WebAssembly SIMD support before loading any engine.
 
-Install and activate the [Emscripten SDK](https://emscripten.org/docs/getting_started/downloads.html) (`emsdk_env.sh` on macOS/Linux or `emsdk_env.bat` on Windows), then build both Wasm engines and refresh `abalone/static/agents.json`:
+| Browser capabilities | Engine |
+| --- | --- |
+| SIMD and cross-origin isolation with `SharedArrayBuffer` | `abalone_engine.wasm` with pthreads |
+| SIMD without shared memory, or threads disabled | `abalone_engine_st.wasm` |
+| No SIMD | `abalone_engine_st_scalar.wasm` in portable single-threaded mode |
+
+Install and activate the [Emscripten SDK](https://emscripten.org/docs/getting_started/downloads.html) (`emsdk_env.sh` on macOS/Linux or `emsdk_env.bat` on Windows), then run the following command to build all bundles and refresh `abalone/static/agents.json`.
 
 ```bash
 python scripts/build_wasm.py
@@ -109,17 +115,17 @@ Build and verify the standalone executable in one command (rebuilds `abalone._na
 python scripts/build_exe.py
 ```
 
-This produces `dist/SumitoQ.exe` (ignored by Git), bundling `abalone._native` and the complete `abalone/static` directory (including both `.wasm` engines and `agents.json`). End users do not need Python or C build tools installed.
+This produces `dist/SumitoQ.exe` (ignored by Git), bundling `abalone._native` and the complete `abalone/static` directory (including all three `.wasm` bundles and `agents.json`). End users do not need Python or C build tools installed.
 
 - Pass `--skip-native`, `--skip-agents`, or `--skip-verify` if you want to skip individual stages.
 - If the packaged app exits with `Native engine not built for this branch.`, ensure `setup.py build_ext --inplace` and `PyInstaller` ran under the same Python version and check `build/SumitoQ/warn-SumitoQ.txt` to confirm `abalone._native` is not missing.
 
 ### GitHub Actions Artifacts & Releases
 
-[.github/workflows/build-artifacts.yml](.github/workflows/build-artifacts.yml) builds and tests both `.wasm` bundles (`ubuntu-latest`) and `SumitoQ.exe` (`windows-latest`) on every push to `master`/`main`, on `v*` tags, or manually via **Actions → Build Artifacts → Run workflow**:
+[.github/workflows/build-artifacts.yml](.github/workflows/build-artifacts.yml) builds and tests the three `.wasm` bundles (`ubuntu-latest`) and `SumitoQ.exe` (`windows-latest`) on every push to `master`/`main`, on `v*` tags, or manually via **Actions → Build Artifacts → Run workflow**:
 
-- **Workflow artifacts (every run):** `sumitoq-wasm-multithreaded`, `sumitoq-wasm-singlethreaded`, and `sumitoq-windows-exe`.
-- **GitHub Releases (on `v*` tags, e.g. `git tag v1.0.0 && git push origin v1.0.0`):** Automatically attaches `SumitoQ.exe`, `SumitoQ-wasm-multithreaded.zip`, `SumitoQ-wasm-singlethreaded.zip`, `abalone_engine.wasm`, `abalone_engine_st.wasm`, and `SHA256SUMS.txt`.
+- **Workflow artifacts (every run):** `sumitoq-wasm-multithreaded`, `sumitoq-wasm-singlethreaded` (SIMD and portable), and `sumitoq-windows-exe`.
+- **GitHub Releases (on `v*` tags, e.g. `git tag v1.0.0 && git push origin v1.0.0`):** Automatically attaches `SumitoQ.exe`, `SumitoQ-wasm-multithreaded.zip`, `SumitoQ-wasm-singlethreaded.zip`, `abalone_engine.wasm`, `abalone_engine_st.wasm`, `abalone_engine_st_scalar.wasm`, and `SHA256SUMS.txt`.
 
 ## AI Presets & CLI Modes
 
@@ -166,6 +172,7 @@ _build_preset(
 ### Search Behavior
 
 - For a deep timed game, choose **Tournament: Belgian Daisy 3** on any layout, set the AI's depth to **25** and give it **5 seconds per turn**. The preset still defaults to depth 11. Give high caps a time limit because completing an untimed search can take much longer.
+- `tournament-belgian-3` adds a small learned network to its weighted evaluation in both the native and browser engines. At one second per move the first generation won 76 of 80 games against the same preset without the network, and each retrained generation beat the one before it (about +124 and +28 Elo). See [evaluation network](docs/evaluation-network.md).
 - Unseeded human games can use the local opening book for `tournament-belgian-3` at depth 11 or higher. The engine checks the exact position, settings and move legality. AI matches keep their random Black opening, seeded via `--seed` in benchmarks.
 - During timed human games in the browser, the AI can think during your turn. The setup dialog lets you switch this off. A correct prediction can save the next search. The move history shows the depth reached and identifies book and pondered moves.
 - Live turns use iterative deepening with selective alpha-beta search and bounded quiescence. The depth is a cap. The engine reports its last completed iteration and may return sooner if time runs out. See [engine performance](docs/engine-performance.md) for measurements and limitations.
@@ -238,16 +245,22 @@ abalone/
   static/               # Static browser app (index.html, script.js, session.js, engine-worker.js, agents.json, wasm/)
 docs/
   benchmarking-and-tuning.md  # Match, duel, gauntlet, adaptive tuning, and native benchmark guide
+  search-optimization.md      # Shared C search measurements and reproduction steps
+  evaluation-network.md       # Learned evaluation: design, results, and retraining
   state-space-and-api.md      # Position-list formats, Python Board API, and HTTP /api/* reference
 scripts/
   build_exe.py          # Build and verify standalone SumitoQ.exe via SumitoQ.spec
-  build_wasm.py         # Compile MT/ST Wasm bundles and refresh agents.json
+  build_wasm.py         # Compile threaded, single-threaded and portable Wasm and refresh agents.json
   export_agents.py      # Export registry metadata and weights to abalone/static/agents.json
-  benchmark_native.py   # Replay & paired timing comparison across native builds
+  benchmark_native.py   # Replay positions, time searches and match native or Wasm builds
+  benchmark_stats.py    # Compare paired timings and color-swapped games
+  network_selfplay.py   # Self-play data for the evaluation network
+  train_network.py      # Train the network and write its blob (needs PyTorch)
+  embed_network.py      # Compile a network blob into the shared engine
 tests/
   fixtures/state_space/ # Ordered Test1..Test8 .input, .board, and .move fixtures
   test_*.py             # Rules, search, session, tuning, runtime imports, and parity tests
-  wasm_parity.mjs       # Node.js runner exercising both Wasm builds against native
+  wasm_parity.mjs       # Node.js runner exercising all Wasm builds against native
 run.py                  # Unified launcher (web / cli / state / match / duel / profile)
 setup.py                # Builds abalone._native
 SumitoQ.spec            # PyInstaller spec for Windows executable packaging
@@ -256,10 +269,10 @@ vercel.json             # Static deployment root & COOP/COEP/Wasm headers
 
 ## Testing & Parity Verification
 
-After changing the shared C engine (`abalone/_native_src/*`), heuristic feature definitions (`abalone/ai/heuristics.py`), presets (`abalone/ai/presets.py`), or registry (`abalone/ai/registry.py`), rebuild both targets and run the parity suites (Node.js 22.7+ required for Wasm parity):
+After changing the shared C engine (`abalone/_native_src/*`), heuristic feature definitions (`abalone/ai/heuristics.py`), presets (`abalone/ai/presets.py`), registry (`abalone/ai/registry.py`), or network (`abalone/ai/networks/*`), rebuild both targets and run the parity suites (Node.js 22.7+ required for Wasm parity):
 
 ```bash
-python setup.py build_ext --inplace
+python setup.py build_ext --inplace --force
 python scripts/build_wasm.py
 python -m unittest tests.test_native_parity tests.test_wasm_parity -v
 python -m unittest discover -s tests -v
@@ -267,6 +280,8 @@ python -m unittest discover -s tests -v
 
 ## Reference Guides
 
+- [Shared C Search Measurements](docs/search-optimization.md) — fixed-depth and timed results for native and browser play.
 - [Benchmarking & Adaptive Tuning](docs/benchmarking-and-tuning.md) — `run.py match`, `run.py duel`, gauntlets, checkpointed tuning, `run.py profile`, and `scripts/benchmark_native.py`.
+- [Evaluation Network](docs/evaluation-network.md) — architecture, training data, match results, and how to retrain the learned evaluation.
 - [State-Space Tooling & Local API](docs/state-space-and-api.md) — `.input`/`.board`/`.move` formats, Python `Board` / `generate_legal_moves` usage, and `/api/*` endpoint specification.
 - [AGENTS.md](AGENTS.md) — Engine invariants, native/Wasm sync policy, and contributor constraints.

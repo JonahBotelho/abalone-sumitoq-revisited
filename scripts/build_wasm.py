@@ -39,15 +39,20 @@ COMMON_FLAGS = [
     f"-sEXPORTED_FUNCTIONS={','.join(EXPORTED_FUNCTIONS)}",
     f"-sEXPORTED_RUNTIME_METHODS={','.join(EXPORTED_RUNTIME_METHODS)}",
 ]
+# Emscripten lowers the shared SSE2 kernel to SIMD128. Keep the portable
+# single-threaded build loadable when the browser can't validate SIMD.
+# Vectorizing the search loops slows down presets with no network. Keep
+# explicit SIMD in the evaluator and let the bitboard loops stay scalar.
+SIMD_FLAGS = ["-msimd128", "-msse2", "-fno-vectorize"]
+SINGLE_FLAGS = ["-DABALONE_SINGLE_THREADED=1", "-sINITIAL_MEMORY=33554432"]
 BUILDS = {
     "mt": (
         "abalone_engine.js",
-        ["-pthread", "-sPTHREAD_POOL_SIZE=4", "-sDEFAULT_PTHREAD_STACK_SIZE=2097152", "-sINITIAL_MEMORY=67108864"],
+        ["-pthread", "-sPTHREAD_POOL_SIZE=4", "-sDEFAULT_PTHREAD_STACK_SIZE=2097152",
+         "-sINITIAL_MEMORY=67108864", *SIMD_FLAGS],
     ),
-    "st": (
-        "abalone_engine_st.js",
-        ["-DABALONE_SINGLE_THREADED=1", "-sINITIAL_MEMORY=33554432"],
-    ),
+    "st": ("abalone_engine_st.js", [*SINGLE_FLAGS, *SIMD_FLAGS]),
+    "scalar": ("abalone_engine_st_scalar.js", SINGLE_FLAGS),
 }
 
 
@@ -117,11 +122,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--mt-only", action="store_true", help="Build only the threaded engine")
-    modes.add_argument("--st-only", action="store_true", help="Build only the single-threaded engine")
+    modes.add_argument("--st-only", action="store_true", help="Build both single-threaded variants")
     parser.add_argument("--skip-agents", action="store_true", help="Keep the existing agent export")
     args = parser.parse_args()
 
-    selected_modes = ["mt"] if args.mt_only else ["st"] if args.st_only else list(BUILDS)
+    selected_modes = ["mt"] if args.mt_only else ["st", "scalar"] if args.st_only else list(BUILDS)
     try:
         build_wasm(selected_modes, skip_agents=args.skip_agents)
     except (OSError, subprocess.CalledProcessError) as exc:

@@ -5,6 +5,7 @@
       "id": "default",
       "label": "Default",
       "max_quiescence_depth": 0,
+      "network": null,
       "owner": "Shared",
       "tie_break": "lexicographic",
       "weights": [
@@ -24,6 +25,7 @@
       "id": "kyle",
       "label": "Kyle",
       "max_quiescence_depth": 9,
+      "network": null,
       "owner": "Kyle",
       "tie_break": "lexicographic",
       "weights": [
@@ -43,6 +45,7 @@
       "id": "abdullah",
       "label": "Abdullah",
       "max_quiescence_depth": 0,
+      "network": null,
       "owner": "Abdullah",
       "tie_break": "lexicographic",
       "weights": [
@@ -62,6 +65,7 @@
       "id": "cole",
       "label": "Cole",
       "max_quiescence_depth": 0,
+      "network": null,
       "owner": "Cole",
       "tie_break": "lexicographic",
       "weights": [
@@ -81,6 +85,7 @@
       "id": "jonah",
       "label": "Jonah",
       "max_quiescence_depth": 0,
+      "network": null,
       "owner": "Jonah",
       "tie_break": "lexicographic",
       "weights": [
@@ -100,6 +105,7 @@
       "id": "tournament-standard",
       "label": "Tournament: Standard",
       "max_quiescence_depth": 9,
+      "network": null,
       "owner": "Tournament",
       "tie_break": "lexicographic",
       "weights": [
@@ -119,6 +125,7 @@
       "id": "tournament-belgian-1",
       "label": "Tournament: Belgian Daisy 1",
       "max_quiescence_depth": 9,
+      "network": null,
       "owner": "Tournament",
       "tie_break": "lexicographic",
       "weights": [
@@ -138,6 +145,7 @@
       "id": "tournament-belgian-2",
       "label": "Tournament: Belgian Daisy 2",
       "max_quiescence_depth": 9,
+      "network": null,
       "owner": "Tournament",
       "tie_break": "lexicographic",
       "weights": [
@@ -157,6 +165,7 @@
       "id": "tournament-belgian-3",
       "label": "Tournament: Belgian Daisy 3",
       "max_quiescence_depth": 9,
+      "network": "243daa978066abb5",
       "owner": "Tournament",
       "tie_break": "lexicographic",
       "weights": [
@@ -176,6 +185,7 @@
       "id": "tournament-german-1",
       "label": "Tournament: German Daisy 1",
       "max_quiescence_depth": 9,
+      "network": null,
       "owner": "Tournament",
       "tie_break": "lexicographic",
       "weights": [
@@ -195,6 +205,7 @@
       "id": "tournament-german-2",
       "label": "Tournament: German Daisy 2",
       "max_quiescence_depth": 9,
+      "network": null,
       "owner": "Tournament",
       "tie_break": "lexicographic",
       "weights": [
@@ -214,6 +225,7 @@
       "id": "tournament-german-3",
       "label": "Tournament: German Daisy 3",
       "max_quiescence_depth": 9,
+      "network": null,
       "owner": "Tournament",
       "tie_break": "lexicographic",
       "weights": [
@@ -233,6 +245,7 @@
       "id": "easy",
       "label": "Easy",
       "max_quiescence_depth": 9,
+      "network": null,
       "owner": "Tournament",
       "tie_break": "lexicographic",
       "weights": [
@@ -252,6 +265,7 @@
       "id": "medium",
       "label": "Medium",
       "max_quiescence_depth": 9,
+      "network": null,
       "owner": "Tournament",
       "tie_break": "lexicographic",
       "weights": [
@@ -271,6 +285,7 @@
       "id": "hard",
       "label": "Hard",
       "max_quiescence_depth": 9,
+      "network": null,
       "owner": "Tournament",
       "tie_break": "lexicographic",
       "weights": [
@@ -290,6 +305,7 @@
       "id": "master",
       "label": "Master",
       "max_quiescence_depth": 9,
+      "network": null,
       "owner": "Tournament",
       "tie_break": "lexicographic",
       "weights": [

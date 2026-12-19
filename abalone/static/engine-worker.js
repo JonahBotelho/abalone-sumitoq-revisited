@@ -22,6 +22,16 @@ async function loadModule(url, threaded) {
 }
 
 async function loadEngine(singleThreaded) {
+    // Validate a tiny function returning i8x16.splat(0) before downloading
+    // either SIMD bundle. The portable build also works without isolation.
+    const simd = WebAssembly.validate(Uint8Array.of(
+        0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123,
+        3, 2, 1, 0, 10, 8, 1, 6, 0, 65, 0, 253, 15, 11,
+    ));
+    if (!simd) {
+        const mod = await loadModule(new URL('./wasm/abalone_engine_st_scalar.js', import.meta.url), false);
+        return { mod, threaded: false, mode: 'st', fallbackReason: 'WebAssembly SIMD is unavailable.' };
+    }
     const canUseThreads = !singleThreaded && self.crossOriginIsolated && typeof SharedArrayBuffer !== 'undefined';
     let fallbackReason = singleThreaded ? null : 'Cross-origin isolation or SharedArrayBuffer is unavailable.';
     if (canUseThreads) {

@@ -1626,6 +1626,9 @@ init_search_context(
     memset(ctx, 0, sizeof(*ctx));
     memcpy(ctx->weights, weights, sizeof(double) * FEATURE_COUNT);
     ctx->features = g_search_features;
+    if (!nnue_matches(weights)) {
+        ctx->features &= ~SEARCH_NNUE;
+    }
     if (deadline_at < 0.0 || requested_depth < DEEP_TIMED_MIN_DEPTH) {
         ctx->features &= ~SEARCH_DEEP_TIMED;
     }

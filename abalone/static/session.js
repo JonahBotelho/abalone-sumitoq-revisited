@@ -673,7 +673,8 @@ export class BrowserGameSession {
 
     _bookMatches(agent, depth, remaining) {
         const settings = this.openingBook?.settings;
-        return depth >= agent.default_depth && settings?.version === 1 && settings.agent_id === agent.id &&
+        return depth >= agent.default_depth && settings?.version === 2 && settings.agent_id === agent.id &&
+            settings.network === (agent.network ?? null) &&
             settings.tie_break === agent.tie_break && settings.max_quiescence_depth === agent.max_quiescence_depth &&
             Array.isArray(settings.weights) && settings.weights.length === agent.weights.length &&
             settings.weights.every((value, i) => value === agent.weights[i]) &&

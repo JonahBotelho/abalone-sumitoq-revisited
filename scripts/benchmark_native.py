@@ -2,6 +2,7 @@
 
 import argparse
 from concurrent.futures import ProcessPoolExecutor
+from contextlib import contextmanager
 import importlib
 import json
 import math
@@ -201,38 +202,56 @@ def timing_cases(args):
             }
 
 
-def benchmark_wasm(args, weights):
-    """Use the same Node harness and binary interface as the Wasm parity tests."""
+def wasm_case(board, player, preset, depth, remaining, budget, weights, avoid=None):
     from abalone.ai.heuristics import FEATURE_ORDER
     from abalone.ai.registry import get_agent
     from abalone.game.board import BLACK, WHITE
-    from abalone.native import _decode_move, _encode_board_cells
+    from abalone.native import _encode_board_cells, _encode_move
 
+    agent = get_agent(preset)
+    excluded = None
+    if avoid is not None:
+        marbles, direction = _encode_move(avoid)
+        excluded = dict(marbles=marbles, dir_idx=direction, is_inline=avoid.is_inline)
+    return dict(
+        op="search", cells=list(_encode_board_cells(board)), player=player,
+        black_score=board.score[BLACK], white_score=board.score[WHITE],
+        weights=weights or [agent.evaluator.weights[key] for key in FEATURE_ORDER],
+        depth=depth, time_budget_ms=budget, remaining_game_moves=remaining, avoid_move=excluded,
+        max_quiescence_depth=agent.max_quiescence_depth, tie_break=agent.tie_break,
+    )
+
+
+def wasm_command(mode, directory):
+    return ["node", str(REPO_ROOT / "tests" / "wasm_parity.mjs"),
+            "--mode", mode, "--directory", str(directory)]
+
+
+def wasm_move(result):
+    from abalone.native import _decode_move
+
+    move = result["move"]
+    return _decode_move((move["marbles"], move["dir_idx"])) if move else None
+
+
+def benchmark_wasm(args, weights):
+    """Use the same Node harness and binary interface as the Wasm parity tests."""
     positions = list(timing_cases(args))
-    cases = []
-    for board, player, fields in positions:
-        agent = get_agent(fields["preset"])
-        cases.append(dict(
-            op="search", cells=list(_encode_board_cells(board)), player=player,
-            black_score=board.score[BLACK], white_score=board.score[WHITE],
-            weights=weights or [agent.evaluator.weights[key] for key in FEATURE_ORDER],
-            depth=fields["requested_depth"], time_budget_ms=args.budget_ms,
-            remaining_game_moves=fields["remaining_game_moves"],
-            max_quiescence_depth=agent.max_quiescence_depth, tie_break=agent.tie_break,
-        ))
+    cases = [
+        wasm_case(board, player, fields["preset"], fields["requested_depth"],
+                  fields["remaining_game_moves"], args.budget_ms, weights)
+        for board, player, fields in positions
+    ]
     # Initialize the worker pool and JIT before starting the measured batch.
     warmup = [dict(case, depth=min(6, case["depth"]), time_budget_ms=None) for case in cases[:4]]
-    command = ["node", str(REPO_ROOT / "tests" / "wasm_parity.mjs"),
-               "--mode", args.wasm, "--directory", str(args.engine)]
+    command = wasm_command(args.wasm, args.engine)
     data = subprocess.run(command, input=json.dumps({"cases": warmup + cases}),
                           stdout=subprocess.PIPE, check=True, text=True)
     results = json.loads(data.stdout)["results"][len(warmup):]
     for (board, player, fields), result in zip(positions, results, strict=True):
-        move = result["move"]
-        if move:
-            result["move"] = _decode_move((move["marbles"], move["dir_idx"]))
-            if not board.is_legal_move(result["move"], player):
-                raise RuntimeError(f"Illegal Wasm move in {fields}")
+        result["move"] = wasm_move(result)
+        if result["move"] and not board.is_legal_move(result["move"], player):
+            raise RuntimeError(f"Illegal Wasm move in {fields}")
         yield {**fields, "wasm": args.wasm, "elapsed_ms": result["elapsed_ms"],
                "nodes": result["nodes"], **result_fields(result)}
 
@@ -242,7 +261,11 @@ def benchmark(args):
     if args.wasm:
         yield from benchmark_wasm(args, weights)
         return
-    for board, player, fields in timing_cases(args):
+    for index, (board, player, fields) in enumerate(timing_cases(args)):
+        if index == 0:
+            # Warm up this extension in the process that will do the timing.
+            search(board, player, fields["preset"], min(6, fields["requested_depth"]),
+                   remaining=fields["remaining_game_moves"], weights=weights)
         started = perf_counter()
         result = search(board, player, fields["preset"], fields["requested_depth"],
                         remaining=fields["remaining_game_moves"], budget=args.budget_ms, weights=weights)
@@ -310,8 +333,6 @@ def timing_subprocess(engine, args, *, depths, weights):
 def paired_timings(args):
     engines = (args.baseline, args.engine)
     weights = (args.baseline_weights or args.weights, args.weights)
-    for engine, vector in zip(engines, weights):
-        timing_subprocess(engine, args, depths=[min(4, min(args.depths))], weights=vector)
     for batch in range(1, args.batches + 1):
         ratios = {}
         depths = {}
@@ -332,7 +353,9 @@ def paired_timings(args):
                     # Timed workers share a table, so even two runs of the same binary
                     # can choose different moves. Count incomplete searches as well.
                     depths.setdefault(case, []).append((before["completed_depth"], after["completed_depth"]))
-                elif complete and weights[0] == weights[1]:
+                elif not complete:
+                    raise RuntimeError(f"Incomplete fixed-depth comparison: {before} vs {after}")
+                elif weights[0] == weights[1]:
                     for key in ("move", "score", "nodes"):
                         if before[key] != after[key]:
                             raise RuntimeError(f"{case} {key} differs: {before[key]} vs {after[key]}")
@@ -361,10 +384,50 @@ def timed_turn(board, player, preset, depth, remaining, budget, weights, avoid):
     start = perf_counter()
     result = search(board, player, preset, min(remaining, depth), remaining=remaining,
                     budget=budget, weights=weights, avoid=avoid)
-    return result["move"], result["completed_depth"], (perf_counter() - start) * 1000
+    result["elapsed_ms"] = (perf_counter() - start) * 1000
+    return result
 
 
-def play_pair(args, pools, weights, layout, seed):
+@contextmanager
+def match_player(args, directory, weights):
+    """Each build keeps its own engine and worker pool for the entire batch."""
+    if not args.wasm:
+        with ProcessPoolExecutor(max_workers=1, mp_context=multiprocessing.get_context("spawn"),
+                                 initializer=load_engine, initargs=(directory,)) as pool:
+            def native_turn(board, side, remaining, avoid):
+                return pool.submit(timed_turn, board, side, args.preset, args.depth,
+                                   remaining, args.budget_ms, weights, avoid).result()
+
+            yield native_turn
+        return
+
+    command = [*wasm_command(args.wasm, directory), "--stream"]
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as process:
+        def wasm_turn(board, side, remaining, avoid):
+            case = wasm_case(board, side, args.preset, min(remaining, args.depth),
+                             remaining, args.budget_ms, weights, avoid)
+            print(json.dumps(case), file=process.stdin, flush=True)
+            line = process.stdout.readline()
+            if not line:
+                raise RuntimeError(f"Wasm engine in {directory} stopped before returning a move")
+            result = json.loads(line)
+            result["move"] = wasm_move(result)
+            return result
+
+        try:
+            yield wasm_turn
+        finally:
+            process.stdin.close()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                raise
+        if process.returncode:
+            raise subprocess.CalledProcessError(process.returncode, command)
+
+
+def play_pair(args, players, layout, seed):
     from abalone.game.board import BLACK, WHITE, Board
     from abalone.native import generate_legal_moves
 
@@ -385,28 +448,33 @@ def play_pair(args, pools, weights, layout, seed):
         previous = history.copy()
         clocks = [0.0, 0.0]
         depths = [[], []]
+        nodes = [0, 0]
+        elapsed = []
         moves = []
         for ply in range(args.opening_plies, args.max_moves):
             side = BLACK if ply % 2 == 0 else WHITE
             index = int(side == candidate)
             key = side, board.to_compact_token()
-            move, depth, elapsed = pools[index].submit(
-                timed_turn, board, side, args.preset, args.depth, args.max_moves - ply,
-                args.budget_ms, weights[index], previous.get(key),
-            ).result()
+            result = players[index](board, side, args.max_moves - ply, previous.get(key))
+            move = result["move"]
             if move is None or not board.is_legal_move(move, side):
                 raise RuntimeError(f"Illegal move at {layout} seed {seed} ply {ply}")
             previous[key] = move
             moves.append(move.to_notation())
-            clocks[index] += elapsed
-            depths[index].append(depth)
+            elapsed.append(result["elapsed_ms"])
+            clocks[index] += result["elapsed_ms"]
+            nodes[index] += result["nodes"]
+            depths[index].append(result["completed_depth"])
             board.apply_move(move, side)
             if board.score[side] >= 6:
                 break
         opponent = WHITE if candidate == BLACK else BLACK
         yield {
             "layout": layout, "seed": seed, "candidate_side": candidate,
+            "runtime": args.wasm or "native", "budget_ms": args.budget_ms, "preset": args.preset,
+            "depth_cap": args.depth, "max_moves": args.max_moves,
             "opening": opening, "moves": moves,
+            "move_ms": elapsed, "baseline_nodes": nodes[0], "candidate_nodes": nodes[1],
             "candidate_captures": board.score[candidate], "baseline_captures": board.score[opponent],
             "baseline_ms": clocks[0], "candidate_ms": clocks[1],
             "baseline_depths": depths[0], "candidate_depths": depths[1],
@@ -414,15 +482,19 @@ def play_pair(args, pools, weights, layout, seed):
 
 
 def matches(args):
-    # Each build owns its extension and thread pool. Only the side to move runs.
-    options = dict(max_workers=1, mp_context=multiprocessing.get_context("spawn"), initializer=load_engine)
-    weights = read_weights(args.baseline_weights), read_weights(args.weights)
+    from abalone.game.board import BLACK, Board
+
     totals = {layout: [0, 0, 0] for layout in args.layouts}
-    with (ProcessPoolExecutor(initargs=(args.baseline,), **options) as baseline,
-          ProcessPoolExecutor(initargs=(args.engine,), **options) as candidate):
+    with (match_player(args, args.baseline, read_weights(args.baseline_weights)) as baseline,
+          match_player(args, args.engine, read_weights(args.weights)) as candidate):
+        # Start both pools and warm the JIT before the first scored move.
+        warmup = Board()
+        warmup.setup_layout(args.layouts[0])
+        for play in (baseline, candidate):
+            play(warmup, BLACK, min(6, args.max_moves), None)
         for seed in range(args.seed, args.seed + args.pairs):
             for layout in args.layouts:
-                for row in play_pair(args, (baseline, candidate), weights, layout, seed):
+                for row in play_pair(args, (baseline, candidate), layout, seed):
                     margin = row["candidate_captures"] - row["baseline_captures"]
                     totals[layout][0 if margin > 0 else 2 if margin < 0 else 1] += 1
                     yield row
@@ -447,7 +519,7 @@ def main():
     pairs = commands.add_parser("paired")
     pairs.add_argument("--baseline", type=Path, required=True)
     pairs.add_argument("--batches", type=int, default=2)
-    match = commands.add_parser("match", help="Play both colors against a separate native build")
+    match = commands.add_parser("match", help="Play both colors against a separate native or Wasm build")
     match.add_argument("--baseline", type=Path, required=True)
     match.add_argument("--seed", type=int, default=5401)
     match.add_argument("--opening-plies", type=int, choices=range(1, 4), default=3)
@@ -464,9 +536,10 @@ def main():
                              help="Game length in plies including the seeded moves")
         command.add_argument("--budget-ms", type=int, required=command is match)
         command.add_argument("--output", type=Path)
-    for command in (timing, pairs):
-        command.add_argument("--wasm", choices=("mt", "st"),
+    for command in (timing, pairs, match):
+        command.add_argument("--wasm", choices=("mt", "st", "scalar"),
                              help="Use Node. Point --engine and --baseline at Wasm bundle directories.")
+    for command in (timing, pairs):
         source = command.add_mutually_exclusive_group()
         source.add_argument("--reply", action="store_true", help="Search White's reply to a seeded move")
         source.add_argument("--positions", type=Path, help="Search a JSONL corpus of positions instead of starts")
@@ -497,7 +570,7 @@ def main():
         write_rows(paired_timings(args), args.output)
         return 0
     os.environ["ABALONE_NATIVE_ROOT_THREADS"] = str(args.workers)
-    if args.command != "time" or not args.wasm:
+    if not getattr(args, "wasm", None):
         load_engine(args.engine)
     if args.command == "corpus":
         write_rows(generate_corpus(), args.output)

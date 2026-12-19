@@ -54,7 +54,7 @@ jobs:
         run: |
           mkdir -p release-wasm-mt release-wasm-st
           cp abalone/static/wasm/abalone_engine.js abalone/static/wasm/abalone_engine.wasm abalone/static/wasm/build_meta.json abalone/static/agents.json abalone/static/opening-book.json release-wasm-mt/
-          cp abalone/static/wasm/abalone_engine_st.js abalone/static/wasm/abalone_engine_st.wasm abalone/static/wasm/build_meta.json abalone/static/agents.json abalone/static/opening-book.json release-wasm-st/
+          cp abalone/static/wasm/abalone_engine_st{,_scalar}.{js,wasm} abalone/static/wasm/build_meta.json abalone/static/agents.json abalone/static/opening-book.json release-wasm-st/
 
       - name: Upload multithreaded Wasm artifact
         uses: actions/upload-artifact@v4
@@ -95,7 +95,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path abalone/static/wasm | Out-Null
           Copy-Item -Force wasm-staging/mt/abalone_engine.js, wasm-staging/mt/abalone_engine.wasm, wasm-staging/mt/build_meta.json abalone/static/wasm/
-          Copy-Item -Force wasm-staging/st/abalone_engine_st.js, wasm-staging/st/abalone_engine_st.wasm abalone/static/wasm/
+          Copy-Item -Force wasm-staging/st/abalone_engine_st*.js, wasm-staging/st/abalone_engine_st*.wasm abalone/static/wasm/
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -159,7 +159,7 @@ jobs:
           (cd release-staging/wasm-mt && zip -9 -r ../../release-assets/SumitoQ-wasm-multithreaded.zip .)
           (cd release-staging/wasm-st && zip -9 -r ../../release-assets/SumitoQ-wasm-singlethreaded.zip .)
           cp release-staging/wasm-mt/abalone_engine.wasm release-assets/
-          cp release-staging/wasm-st/abalone_engine_st.wasm release-assets/
+          cp release-staging/wasm-st/abalone_engine_st{,_scalar}.wasm release-assets/
           (
             cd release-assets
             sha256sum \
@@ -167,7 +167,8 @@ jobs:
               SumitoQ-wasm-multithreaded.zip \
               SumitoQ-wasm-singlethreaded.zip \
               abalone_engine.wasm \
-              abalone_engine_st.wasm > SHA256SUMS.txt
+              abalone_engine_st.wasm \
+              abalone_engine_st_scalar.wasm > SHA256SUMS.txt
           )
           ls -lh release-assets
 
@@ -181,4 +182,5 @@ jobs:
             release-assets/SumitoQ-wasm-singlethreaded.zip
             release-assets/abalone_engine.wasm
             release-assets/abalone_engine_st.wasm
+            release-assets/abalone_engine_st_scalar.wasm
             release-assets/SHA256SUMS.txt

@@ -25,7 +25,7 @@ from abalone.game.board import (
 )
 from abalone.game.server import Handler, ThreadingHTTPServer
 from abalone.ai.registry import ALL_AGENTS, get_agent, get_agent_weights
-from tests import test_terminal_search
+from tests import test_network, test_terminal_search
 from tests.test_native_parity import EXPECTED_EVALUATIONS, EXPECTED_MOVES, EXPECTED_SEARCHES
 
 
@@ -33,10 +33,10 @@ ROOT = Path(__file__).resolve().parents[1]
 STATIC = ROOT / "abalone" / "static"
 RUNNER = Path(__file__).with_name("wasm_parity.mjs")
 NODE = shutil.which("node")
-ENGINES = ("mt", "st")
+ENGINES = ("mt", "st", "scalar")
 WASM_BUILT = all(
     (STATIC / "wasm" / filename).is_file()
-    for filename in ("abalone_engine.wasm", "abalone_engine_st.wasm")
+    for filename in ("abalone_engine.wasm", "abalone_engine_st.wasm", "abalone_engine_st_scalar.wasm")
 )
 # Same position as NativeRegressionTests.test_three_on_two_push_ejects_outer_marble.
 PUSH_TOKEN = "a1b,a2b,a3b,a4b,a5b,b1b,e5b,e6b,e7b,e8w,e9w,h8w,h9w,i5w,i6w,i7w,i8w,i9w|0-0"
@@ -112,7 +112,8 @@ class StaticHostingTests(unittest.TestCase):
     def test_vercel_json_enforces_coop_coep_and_wasm_mime(self):
         config = json.loads((ROOT / "vercel.json").read_text(encoding="utf-8"))
         self.assertEqual(config["outputDirectory"], "abalone/static")
-        for path in ("/", "/agents.json", "/wasm/abalone_engine.wasm", "/wasm/abalone_engine_st.wasm"):
+        for path in ("/", "/agents.json", "/wasm/abalone_engine.wasm", "/wasm/abalone_engine_st.wasm",
+                     "/wasm/abalone_engine_st_scalar.wasm"):
             with self.subTest(path=path):
                 headers = {
                     header["key"].lower(): header["value"]
@@ -135,6 +136,8 @@ class StaticHostingTests(unittest.TestCase):
                     ("/", "text/html"),
                     ("/agents.json", "application/json"),
                     ("/wasm/abalone_engine.wasm", "application/wasm"),
+                    ("/wasm/abalone_engine_st.wasm", "application/wasm"),
+                    ("/wasm/abalone_engine_st_scalar.wasm", "application/wasm"),
                 ):
                     with self.subTest(path=path), closing(http.client.HTTPConnection(*server.server_address, timeout=5)) as connection:
                         connection.request("GET", path)
@@ -160,7 +163,7 @@ class StaticHostingTests(unittest.TestCase):
                 thread.join()
 
 
-@unittest.skipUnless(NODE and WASM_BUILT, "Node.js and both compiled Wasm bundles are required")
+@unittest.skipUnless(NODE and WASM_BUILT, "Node.js and all compiled Wasm bundles are required")
 class WasmParityTests(unittest.TestCase):
     def run_cases(self, cases):
         for engine in ENGINES:
@@ -282,6 +285,21 @@ class WasmParityTests(unittest.TestCase):
             self.assertAlmostEqual(expected[case_id], fixture, msg=case_id)
 
         push = Board.from_compact_token(PUSH_TOKEN)
+        # A feature-only comparison cannot detect a missing or stale network.
+        # Add the independent integer reference to the plain native evaluation.
+        weights = ordered_weights(get_agent_weights("tournament-belgian-3"))
+        blob = test_network.BLOB.read_bytes()
+        features = native.require_available()._set_search_features(0)
+        try:
+            native.require_available()._set_search_features(features & ~test_network.SEARCH_NNUE)
+            for index, board in enumerate([push, *(b for b, _ in test_network.random_boards(12))]):
+                for player in (BLACK, WHITE):
+                    key = f"network-{index}-{player}"
+                    cases.append(evaluation_case(key, "evaluate", board, player, weights))
+                    plain = native.evaluate_weighted(board, player, weights)
+                    expected[key] = plain + test_network.reference(blob, board, player)
+        finally:
+            native.require_available()._set_search_features(features)
         for active, (feature, fixture) in enumerate(zip(FEATURE_ORDER, [0, 29, -4, -1, 5, 2, 3, 7, -1], strict=True)):
             one_hot = ZERO_WEIGHTS.copy()
             one_hot[active] = 1.0
@@ -311,6 +329,19 @@ class WasmParityTests(unittest.TestCase):
             self.assertEqual(reference.decision_source, fixture["decision_source"], msg=case_id)
             native_result = native.search_weighted(board, player, weights, **options)
             expected[case_id] = (native_result["move"], native_result["score"], native_result["completed_depth"])
+
+        # Both bundles can run the serial reference, including after a change
+        # of the evaluating side. This also exercises cached network updates.
+        network = get_agent("tournament-belgian-3")
+        weights = ordered_weights(get_agent_weights(network.id))
+        options = search_options(3, max_quiescence_depth=3, tie_break=network.tie_break)
+        for layout in ("standard", "belgian_daisy", "german_daisy"):
+            board = layout_board(layout)
+            for player in (BLACK, WHITE):
+                key = f"network-{layout}-{player}"
+                cases.append(dict(search_case(key, board, player, weights, options), force_serial=True))
+                reference = native._search_weighted_serial(board, player, weights, **options)
+                expected[key] = (reference["move"], reference["score"], reference["completed_depth"])
 
         push = Board.from_compact_token(PUSH_TOKEN)
         options = search_options(2, max_quiescence_depth=2)
@@ -387,7 +418,9 @@ class WasmParityTests(unittest.TestCase):
         cases = [
             search_case("depth-4", board, BLACK, weights, options),
             search_case("depth-5", board, BLACK, depth_five_weights, depth_five_options),
-            search_case("deadline", board, BLACK, weights, dict(options, depth=12, time_budget_ms=50)),
+            # Fast threaded builds can finish depth 12 within 50 ms. Stay below
+            # the deep policy threshold (20), but force a real interruption.
+            search_case("deadline", board, BLACK, weights, dict(options, depth=19, time_budget_ms=25)),
             search_case("depth-4-after-deadline", board, BLACK, weights, options),
             search_case("deep-deadline", board, BLACK, ordered_weights(get_agent_weights("tournament-belgian-3")),
                         dict(options, depth=25, time_budget_ms=75, remaining_game_moves=80)),

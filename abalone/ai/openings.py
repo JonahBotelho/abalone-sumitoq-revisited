@@ -8,6 +8,7 @@ from pathlib import Path
 from ..game.board import BLACK, WHITE, ORDERED_VALID_POSITIONS, Board, Move
 from ..native import generate_legal_moves
 from .heuristics import FEATURE_ORDER
+from .network import network_fingerprint
 from .types import AgentDefinition, ResolvedAgentConfig
 
 BOOK_PATH = Path(__file__).resolve().parents[1] / "static" / "opening-book.json"
@@ -20,10 +21,12 @@ def position_key(board: Board, player: int) -> str:
 
 
 def book_settings(agent: AgentDefinition, depth: int) -> dict:
+    weights = [agent.evaluator.weights[key] for key in FEATURE_ORDER]
     return {
-        "version": 1,
+        "version": 2,
         "agent_id": agent.id,
-        "weights": [agent.evaluator.weights[key] for key in FEATURE_ORDER],
+        "weights": weights,
+        "network": network_fingerprint(weights),
         "tie_break": agent.tie_break,
         "max_quiescence_depth": agent.max_quiescence_depth,
         "depth": depth,
