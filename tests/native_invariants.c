@@ -30,7 +30,14 @@ main(void)
 {
     int sample;
     unsigned long long total = 0, pushes = 0, captures = 0;
+    SearchContext *contexts = (SearchContext *) calloc(2, sizeof(SearchContext));
     init_tables();
+    if (!contexts || !nnue_ready()) {
+        return 1;
+    }
+    /* Zero feature weights isolate the network. Alternate unrelated boards,
+     * siblings and parents with the same cache, as a search does. */
+    contexts[0].features = contexts[1].features = SEARCH_NNUE;
     for (sample = 0; sample < 50000; ++sample) {
         uint8_t cells[CELL_COUNT] = {0}, after[CELL_COUNT];
         int counts[3] = {0};
@@ -58,6 +65,9 @@ main(void)
             MoveOrder order;
             int n = generate_legal_moves_native(&board, side, legal);
             int nt = 0;
+            SearchContext *ctx = &contexts[side - 1];
+            double parent = nnue_evaluate(&board, side);
+            CHECK(evaluate_cached(&board, side, ctx) == parent);
             CHECK(n > 0 && n == generate_search_moves_native(&board, side, order.keys));
             for (i = 0; i < n; ++i) {
                 const NativeMove *move = &legal[i];
@@ -68,6 +78,10 @@ main(void)
                 seen[move->id] = 1;
                 apply_move_with_info_native(&child, move, side, pushed, &np, &ejected);
                 CHECK(np >= 0 && np < move->count);
+                if (i == 0 || np) {
+                    CHECK(evaluate_cached(&child, side, ctx) == nnue_evaluate(&child, side));
+                    CHECK(evaluate_cached(&board, side, ctx) == parent);
+                }
                 if (np) {
                     tactical[nt++] = *move;
                 }
@@ -124,6 +138,9 @@ main(void)
             }
         }
     }
+    free(contexts[0].eval_cache);
+    free(contexts[1].eval_cache);
+    free(contexts);
     printf("%d positions, %llu legal moves, %llu pushes, %llu captures verified\n",
            sample, total, pushes, captures);
     return 0;

@@ -261,7 +261,11 @@ def benchmark(args):
     if args.wasm:
         yield from benchmark_wasm(args, weights)
         return
-    for board, player, fields in timing_cases(args):
+    for index, (board, player, fields) in enumerate(timing_cases(args)):
+        if index == 0:
+            # Warm up this extension in the process that will do the timing.
+            search(board, player, fields["preset"], min(6, fields["requested_depth"]),
+                   remaining=fields["remaining_game_moves"], weights=weights)
         started = perf_counter()
         result = search(board, player, fields["preset"], fields["requested_depth"],
                         remaining=fields["remaining_game_moves"], budget=args.budget_ms, weights=weights)
@@ -329,8 +333,6 @@ def timing_subprocess(engine, args, *, depths, weights):
 def paired_timings(args):
     engines = (args.baseline, args.engine)
     weights = (args.baseline_weights or args.weights, args.weights)
-    for engine, vector in zip(engines, weights):
-        timing_subprocess(engine, args, depths=[min(4, min(args.depths))], weights=vector)
     for batch in range(1, args.batches + 1):
         ratios = {}
         depths = {}
@@ -470,6 +472,7 @@ def play_pair(args, players, layout, seed):
         yield {
             "layout": layout, "seed": seed, "candidate_side": candidate,
             "runtime": args.wasm or "native", "budget_ms": args.budget_ms, "preset": args.preset,
+            "depth_cap": args.depth, "max_moves": args.max_moves,
             "opening": opening, "moves": moves,
             "move_ms": elapsed, "baseline_nodes": nodes[0], "candidate_nodes": nodes[1],
             "candidate_captures": board.score[candidate], "baseline_captures": board.score[opponent],
@@ -479,9 +482,16 @@ def play_pair(args, players, layout, seed):
 
 
 def matches(args):
+    from abalone.game.board import BLACK, Board
+
     totals = {layout: [0, 0, 0] for layout in args.layouts}
     with (match_player(args, args.baseline, read_weights(args.baseline_weights)) as baseline,
           match_player(args, args.engine, read_weights(args.weights)) as candidate):
+        # Start both pools and warm the JIT before the first scored move.
+        warmup = Board()
+        warmup.setup_layout(args.layouts[0])
+        for play in (baseline, candidate):
+            play(warmup, BLACK, min(6, args.max_moves), None)
         for seed in range(args.seed, args.seed + args.pairs):
             for layout in args.layouts:
                 for row in play_pair(args, (baseline, candidate), layout, seed):
@@ -527,7 +537,7 @@ def main():
         command.add_argument("--budget-ms", type=int, required=command is match)
         command.add_argument("--output", type=Path)
     for command in (timing, pairs, match):
-        command.add_argument("--wasm", choices=("mt", "st"),
+        command.add_argument("--wasm", choices=("mt", "st", "scalar"),
                              help="Use Node. Point --engine and --baseline at Wasm bundle directories.")
     for command in (timing, pairs):
         source = command.add_mutually_exclusive_group()

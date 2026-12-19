@@ -154,7 +154,7 @@ marble 50000.000->50284.038 (+284.038, x1.006)
 
 ### Testing a search change on all three layouts
 
-Run `python scripts/benchmark_native.py check-core` after editing the C core. This builds a temporary executable with assertions enabled using the local compiler and setuptools. It checks both sides of 50,000 seeded boards, comparing move hints with the full legal list, search and push ordering with the public move sorter, and incremental board updates with explicit cell shifts. It also checks the rebuilt position hash and feature totals. No installed native extension is required for this command.
+Run `python scripts/benchmark_native.py check-core` after editing the C core. This builds a temporary executable with assertions enabled using the local compiler and setuptools. It checks both sides of 50,000 seeded boards, comparing move hints with the full legal list, search and push ordering with the public move sorter, and incremental board updates with explicit cell shifts. It also checks the rebuilt position hash and feature totals, and compares incremental network sums and scores with fresh evaluations. No installed native extension is required for this command.
 
 Keep a copy of the original extension before editing the engine. The paths here assume you built it with `python setup.py build_ext --build-lib build/before` and rebuilt the candidate in place. Use a fresh build directory or pass `--force` when changing headers.
 
@@ -176,7 +176,7 @@ Both tests call native search directly. This bypasses the opening book and rando
 
 ### Timing the browser engines
 
-Use `--wasm mt` for the threaded bundle or `--wasm st` for the fallback. The Node harness warms up each engine, checks move legality and measures the search itself. Loading the game, downloading assets and looking up book entries are outside the measurement. The bundles use their compiled thread settings.
+Use `--wasm mt` for threaded SIMD, `--wasm st` for single-threaded SIMD or `--wasm scalar` for the portable single-threaded fallback. The Node harness warms up each engine, checks move legality and measures the search itself. Loading the game, downloading assets and looking up book entries are outside the measurement. The bundles use their compiled thread settings.
 
 ```bash
 python scripts/benchmark_native.py --engine abalone/static/wasm time --wasm mt --preset tournament-belgian-3 --positions tests/fixtures/search_positions.jsonl --max-moves 80 --depths 25 --budget-ms 5000 --output build/web.jsonl
@@ -194,11 +194,25 @@ python scripts/benchmark_native.py --engine . --workers 11 match --baseline buil
 
 Each layout receives 32 pairs for 192 games in total. The seed reproduces the starts. Timed searches can finish at different depths and choose different moves as thread scheduling varies.
 
-For Wasm matches, point both directories at the bundles and select `--wasm mt` or `--wasm st`. The same Python driver generates the openings, excludes repeats and validates the moves. Two persistent Node processes run the searches. Each JSONL row includes per-move timings, total nodes and depths. Search timing excludes communication with Node.
+For Wasm matches, point both directories at the bundles and select `--wasm mt`, `--wasm st` or `--wasm scalar`. The same Python driver generates the openings, excludes repeats and validates the moves. Two persistent Node processes run the searches. Each JSONL row includes per-move timings, total nodes and depths. Search timing excludes communication with Node.
 
 ```bash
 python scripts/benchmark_native.py --engine abalone/static/wasm match --wasm mt --baseline build/before/wasm --preset tournament-belgian-3 --depth 25 --budget-ms 300 --max-moves 80 --seed 5401 --opening-plies 3 --pairs 2 --output build/games-mt.jsonl
 ```
+
+### Summarizing paired results
+
+Run the statistics tool on one preset, depth and runtime at a time for timings. Use the original engine budget for timed comparisons. The script counts incomplete searches in depth and deadline statistics and rejects incomplete fixed-depth rows.
+
+```bash
+python scripts/benchmark_stats.py timings build/fixed.jsonl
+python scripts/benchmark_stats.py timings --budget-ms 5000 build/timed.jsonl
+python scripts/benchmark_stats.py games build/games.jsonl
+```
+
+For fixed depth the tool averages log speedups by layout and ply, then resamples positions within each layout to estimate a 95% interval. The fixture uses one position per layout and ply. On other corpora, distinct boards at the same layout and ply count as one group.
+
+For games you can pass multiple files covering the same builds and limits. Include every runtime and both colors for each opening. The tool reports scores and Elo with 97.5% intervals, resampling complete openings within each layout so that repeated colors and runtimes stay together. It also reports which side used less time on drawn games. Small batches give imprecise estimates.
 
 ### Fitting a candidate locally
 

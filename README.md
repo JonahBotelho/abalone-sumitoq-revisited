@@ -85,9 +85,15 @@ Click **New game** again to restart with the current page settings. Close the br
 
 ### WebAssembly Bundles & Vercel Static Hosting
 
-The browser UI runs entirely client-side: `abalone/static/session.js` manages game state and delegates engine calls to `abalone/static/engine-worker.js`. When cross-origin isolation (`SharedArrayBuffer`) is available, the worker loads the multi-threaded `-pthread` Wasm build (`abalone_engine.wasm`); otherwise it falls back automatically to the single-threaded build (`abalone_engine_st.wasm`).
+The browser runs the game locally. `abalone/static/session.js` manages game state and sends engine requests to `abalone/static/engine-worker.js`. The worker checks WebAssembly SIMD support before loading any engine.
 
-Install and activate the [Emscripten SDK](https://emscripten.org/docs/getting_started/downloads.html) (`emsdk_env.sh` on macOS/Linux or `emsdk_env.bat` on Windows), then build both Wasm engines and refresh `abalone/static/agents.json`:
+| Browser capabilities | Engine |
+| --- | --- |
+| SIMD and cross-origin isolation with `SharedArrayBuffer` | `abalone_engine.wasm` with pthreads |
+| SIMD without shared memory, or threads disabled | `abalone_engine_st.wasm` |
+| No SIMD | `abalone_engine_st_scalar.wasm` in portable single-threaded mode |
+
+Install and activate the [Emscripten SDK](https://emscripten.org/docs/getting_started/downloads.html) (`emsdk_env.sh` on macOS/Linux or `emsdk_env.bat` on Windows), then run the following command to build all bundles and refresh `abalone/static/agents.json`.
 
 ```bash
 python scripts/build_wasm.py
@@ -109,17 +115,17 @@ Build and verify the standalone executable in one command (rebuilds `abalone._na
 python scripts/build_exe.py
 ```
 
-This produces `dist/SumitoQ.exe` (ignored by Git), bundling `abalone._native` and the complete `abalone/static` directory (including both `.wasm` engines and `agents.json`). End users do not need Python or C build tools installed.
+This produces `dist/SumitoQ.exe` (ignored by Git), bundling `abalone._native` and the complete `abalone/static` directory (including all three `.wasm` bundles and `agents.json`). End users do not need Python or C build tools installed.
 
 - Pass `--skip-native`, `--skip-agents`, or `--skip-verify` if you want to skip individual stages.
 - If the packaged app exits with `Native engine not built for this branch.`, ensure `setup.py build_ext --inplace` and `PyInstaller` ran under the same Python version and check `build/SumitoQ/warn-SumitoQ.txt` to confirm `abalone._native` is not missing.
 
 ### GitHub Actions Artifacts & Releases
 
-[.github/workflows/build-artifacts.yml](.github/workflows/build-artifacts.yml) builds and tests both `.wasm` bundles (`ubuntu-latest`) and `SumitoQ.exe` (`windows-latest`) on every push to `master`/`main`, on `v*` tags, or manually via **Actions → Build Artifacts → Run workflow**:
+[.github/workflows/build-artifacts.yml](.github/workflows/build-artifacts.yml) builds and tests the three `.wasm` bundles (`ubuntu-latest`) and `SumitoQ.exe` (`windows-latest`) on every push to `master`/`main`, on `v*` tags, or manually via **Actions → Build Artifacts → Run workflow**:
 
-- **Workflow artifacts (every run):** `sumitoq-wasm-multithreaded`, `sumitoq-wasm-singlethreaded`, and `sumitoq-windows-exe`.
-- **GitHub Releases (on `v*` tags, e.g. `git tag v1.0.0 && git push origin v1.0.0`):** Automatically attaches `SumitoQ.exe`, `SumitoQ-wasm-multithreaded.zip`, `SumitoQ-wasm-singlethreaded.zip`, `abalone_engine.wasm`, `abalone_engine_st.wasm`, and `SHA256SUMS.txt`.
+- **Workflow artifacts (every run):** `sumitoq-wasm-multithreaded`, `sumitoq-wasm-singlethreaded` (SIMD and portable), and `sumitoq-windows-exe`.
+- **GitHub Releases (on `v*` tags, e.g. `git tag v1.0.0 && git push origin v1.0.0`):** Automatically attaches `SumitoQ.exe`, `SumitoQ-wasm-multithreaded.zip`, `SumitoQ-wasm-singlethreaded.zip`, `abalone_engine.wasm`, `abalone_engine_st.wasm`, `abalone_engine_st_scalar.wasm`, and `SHA256SUMS.txt`.
 
 ## AI Presets & CLI Modes
 
@@ -243,16 +249,17 @@ docs/
   state-space-and-api.md      # Position-list formats, Python Board API, and HTTP /api/* reference
 scripts/
   build_exe.py          # Build and verify standalone SumitoQ.exe via SumitoQ.spec
-  build_wasm.py         # Compile MT/ST Wasm bundles and refresh agents.json
+  build_wasm.py         # Compile threaded, single-threaded and portable Wasm and refresh agents.json
   export_agents.py      # Export registry metadata and weights to abalone/static/agents.json
-  benchmark_native.py   # Replay & paired timing comparison across native builds
+  benchmark_native.py   # Replay positions, time searches and match native or Wasm builds
+  benchmark_stats.py    # Compare paired timings and color-swapped games
   network_selfplay.py   # Self-play data for the evaluation network
   train_network.py      # Train the network and write its blob (needs PyTorch)
   embed_network.py      # Compile a network blob into the shared engine
 tests/
   fixtures/state_space/ # Ordered Test1..Test8 .input, .board, and .move fixtures
   test_*.py             # Rules, search, session, tuning, runtime imports, and parity tests
-  wasm_parity.mjs       # Node.js runner exercising both Wasm builds against native
+  wasm_parity.mjs       # Node.js runner exercising all Wasm builds against native
 run.py                  # Unified launcher (web / cli / state / match / duel / profile)
 setup.py                # Builds abalone._native
 SumitoQ.spec            # PyInstaller spec for Windows executable packaging

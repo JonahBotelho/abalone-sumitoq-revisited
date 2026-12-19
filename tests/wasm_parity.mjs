@@ -8,6 +8,7 @@ import { formatMoveNotation, INDEX_TO_POS } from '../abalone/static/session.js';
 const BUNDLES = {
     mt: 'abalone_engine.js',
     st: 'abalone_engine_st.js',
+    scalar: 'abalone_engine_st_scalar.js',
 };
 const CELL_COUNT = INDEX_TO_POS.length;
 const FEATURE_COUNT = 9;

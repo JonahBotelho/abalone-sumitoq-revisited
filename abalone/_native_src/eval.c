@@ -1,6 +1,7 @@
 /* Computes the native evaluation in the original feature order. */
 #include "common.h"
 #include "network.h"
+#include <assert.h>
 
 typedef struct {
     uint64_t pair_targets[3];
@@ -26,25 +27,21 @@ typedef struct {
     double score;
 } ScoreEntry;
 
-#define NNUE_CACHE_BITS 10
-#define NNUE_CACHE_SIZE (1U << NNUE_CACHE_BITS)
-
-/* One side's input weights summed over its marbles. A quiet move leaves the other side's
- * sum unchanged, so it usually comes from the cache. */
+/* One running sum per worker, from the fixed root player's perspective.
+ * Successive evaluations can be siblings or on entirely different branches:
+ * the two masks record exactly which input rows the sum currently contains. */
 typedef struct {
-    uint64_t bits;
+    uint64_t bits[2];
     int16_t sum[NNUE_HIDDEN];
-} NnuePart;
+} NnueAccumulator;
 
 struct EvalCache {
-    /* Separate banks keep both returned pointers valid even on a hash collision. */
     ProfileEntry profiles[2][PROFILE_CACHE_SIZE];
     ScoreEntry scores[SCORE_CACHE_SIZE];
-    NnuePart parts[2][NNUE_CACHE_SIZE];
+    NnueAccumulator network;
 };
 
-static const NnuePart *nnue_cached_part(EvalCache *cache, int side, uint64_t bits);
-static double nnue_combine(const int16_t *own, const int16_t *opposing);
+static double nnue_update(NnueAccumulator *acc, uint64_t own, uint64_t enemy);
 
 /* Visit each connected marble once. The frontier and unvisited set are
  * disjoint, so we can stop when no remaining component can beat the largest. */
@@ -236,8 +233,7 @@ evaluate_cached(const BoardState *board, int player, SearchContext *ctx)
     enemy = cached_profile(ctx->eval_cache, 1, board->bits[opponent]);
     score = score_profiles(board, player, opponent, ctx->weights, friendly, enemy);
     if (ctx->features & SEARCH_NNUE) {
-        score += nnue_combine(nnue_cached_part(ctx->eval_cache, 0, board->bits[player])->sum,
-                              nnue_cached_part(ctx->eval_cache, 1, board->bits[opponent])->sum);
+        score += nnue_update(&ctx->eval_cache->network, board->bits[player], board->bits[opponent]);
     }
     if (entry != NULL) {
         entry->key = key;
@@ -245,6 +241,9 @@ evaluate_cached(const BoardState *board, int player, SearchContext *ctx)
     }
     return score;
 }
+
+typedef int32_t (*NnueKernel)(NnueAccumulator *, uint64_t, uint64_t);
+static NnueKernel select_kernel(void);
 
 /* Weights are stored by bit index so the set bits of each bitboard address them directly. */
 typedef struct {
@@ -255,9 +254,15 @@ typedef struct {
     double scale;
     double weights[FEATURE_COUNT]; /* the weighted evaluation this network corrects */
     uint64_t fingerprint;          /* FNV-1a of the loaded blob */
+    NnueKernel kernel;
     int ready;
 } NnueNet;
 
+#ifdef _MSC_VER
+__declspec(align(64))
+#else
+_Alignas(64)
+#endif
 static NnueNet g_nnue;
 
 static uint32_t
@@ -341,6 +346,7 @@ nnue_load(const uint8_t *data, size_t size)
     for (p = data; p < data + size; ++p) {
         g_nnue.fingerprint = (g_nnue.fingerprint ^ *p) * 1099511628211ULL;
     }
+    g_nnue.kernel = select_kernel();
     g_nnue.ready = 1;
     return 1;
 }
@@ -392,96 +398,124 @@ nnue_matches(const double *weights)
     return 1;
 }
 
-#if defined(_M_X64) || defined(__SSE2__)
-#include <emmintrin.h>
-#define NNUE_SSE2 1
-#endif
-
-/* Sums one side's input rows over the set bits. Integer adds wrap identically everywhere and
- * the exporter keeps every partial sum inside int16. */
-static HOT_INLINE void
-nnue_sum_bits(int16_t *out, int side, uint64_t bits)
-{
-#ifdef NNUE_SSE2
-    __m128i acc[NNUE_HIDDEN / 8];
-    int lane;
-    for (lane = 0; lane < NNUE_HIDDEN / 8; ++lane) {
-        acc[lane] = _mm_setzero_si128();
-    }
-    while (bits != 0) {
-        const __m128i *row = (const __m128i *) g_nnue.input[side][first_set_bit(bits)];
-        for (lane = 0; lane < NNUE_HIDDEN / 8; ++lane) {
-            acc[lane] = _mm_add_epi16(acc[lane], _mm_loadu_si128(row + lane));
-        }
-        bits &= bits - 1;
-    }
-    for (lane = 0; lane < NNUE_HIDDEN / 8; ++lane) {
-        _mm_storeu_si128((__m128i *) out + lane, acc[lane]);
-    }
-#else
-    int unit;
-    memset(out, 0, sizeof(int16_t) * NNUE_HIDDEN);
-    while (bits != 0) {
-        const int16_t *row = g_nnue.input[side][first_set_bit(bits)];
-        for (unit = 0; unit < NNUE_HIDDEN; ++unit) {
-            out[unit] = (int16_t) (out[unit] + row[unit]);
-        }
-        bits &= bits - 1;
-    }
-#endif
-}
-
-/* Bias plus both sides' sums, clipped to [0, NNUE_CLIP], dotted with the output weights. */
-static double
-nnue_combine(const int16_t *own, const int16_t *opposing)
+/* The only state carried across evaluations is the unclipped input sum.
+ * Integer additions and subtractions are modulo 2^16, just like the original
+ * full sum. Clip only the temporary value used for the dot product. */
+#if (!defined(_M_X64) && !defined(__SSE2__)) || !defined(NDEBUG)
+static int32_t
+nnue_scalar(NnueAccumulator *acc, uint64_t own, uint64_t enemy)
 {
     int32_t total = g_nnue.output_bias;
-#ifdef NNUE_SSE2
-    const __m128i clip = _mm_set1_epi16(NNUE_CLIP);
-    const __m128i zero = _mm_setzero_si128();
-    __m128i sum32 = _mm_setzero_si128();
-    int32_t lanes[4];
-    int lane;
-    for (lane = 0; lane < NNUE_HIDDEN / 8; ++lane) {
-        __m128i acc = _mm_add_epi16(_mm_loadu_si128((const __m128i *) g_nnue.bias + lane),
-                                    _mm_add_epi16(_mm_loadu_si128((const __m128i *) own + lane),
-                                                  _mm_loadu_si128((const __m128i *) opposing + lane)));
-        acc = _mm_max_epi16(_mm_min_epi16(acc, clip), zero);
-        sum32 = _mm_add_epi32(sum32, _mm_madd_epi16(acc, _mm_loadu_si128((const __m128i *) g_nnue.output + lane)));
+    int unit, side;
+    for (side = 0; side < 2; ++side) {
+        uint64_t bits = side == 0 ? own : enemy;
+        uint64_t removed = acc->bits[side] & ~bits;
+        uint64_t added = bits & ~acc->bits[side];
+        acc->bits[side] = bits;
+        while (removed) {
+            const int16_t *row = g_nnue.input[side][first_set_bit(removed)];
+            for (unit = 0; unit < NNUE_HIDDEN; ++unit) {
+                acc->sum[unit] = (int16_t) (acc->sum[unit] - row[unit]);
+            }
+            removed &= removed - 1;
+        }
+        while (added) {
+            const int16_t *row = g_nnue.input[side][first_set_bit(added)];
+            for (unit = 0; unit < NNUE_HIDDEN; ++unit) {
+                acc->sum[unit] = (int16_t) (acc->sum[unit] + row[unit]);
+            }
+            added &= added - 1;
+        }
     }
-    _mm_storeu_si128((__m128i *) lanes, sum32);
-    total += lanes[0] + lanes[1] + lanes[2] + lanes[3];
-#else
-    int unit;
     for (unit = 0; unit < NNUE_HIDDEN; ++unit) {
-        int value = (int16_t) (g_nnue.bias[unit] + own[unit] + opposing[unit]);
+        int value = (int16_t) (acc->sum[unit] + g_nnue.bias[unit]);
         value = value < 0 ? 0 : value > NNUE_CLIP ? NNUE_CLIP : value;
         total += value * g_nnue.output[unit];
     }
+    return total;
+}
 #endif
-    return (double) total * g_nnue.scale;
-}
 
-static const NnuePart *
-nnue_cached_part(EvalCache *cache, int side, uint64_t bits)
+/* Use function-local targets: the rest of the binary must run on CPUs
+ * without AVX, even when link-time optimization is enabled. */
+#if defined(_M_X64) || defined(__SSE2__)
+#include <emmintrin.h>
+#define NNUE_WIDTH 128
+#include "nnue_simd.h"
+#define NNUE_BASE nnue_sse2
+#else
+#define NNUE_BASE nnue_scalar
+#endif
+
+#if defined(_M_X64) || (defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__)))
+#include <immintrin.h>
+#if defined(_MSC_VER) && !defined(__clang__)
+#define NNUE_TARGET(isa) __declspec(noinline)
+#else
+#define NNUE_TARGET(isa) __attribute__((target(isa), noinline))
+#endif
+#define NNUE_WIDTH 256
+#include "nnue_simd.h"
+#define NNUE_WIDTH 512
+#include "nnue_simd.h"
+
+/* OS support for saving vector registers is required as well as the CPU feature. */
+static NnueKernel
+select_kernel(void)
 {
-    unsigned int index = (unsigned int) (((bits ^ (uint64_t) side) * 0x9E3779B97F4A7C15ULL) >> (64 - NNUE_CACHE_BITS));
-    NnuePart *entry = &cache->parts[side][index];
-    if (entry->bits != bits || bits == 0) {
-        entry->bits = bits;
-        nnue_sum_bits(entry->sum, side, bits);
+#ifdef _MSC_VER
+    int info[4];
+    uint64_t xcr0;
+    __cpuid(info, 0);
+    if (info[0] < 7) {
+        return NNUE_BASE;
     }
-    return entry;
+    __cpuidex(info, 1, 0);
+    if ((info[2] & 0x18000000) != 0x18000000) { /* OSXSAVE and AVX */
+        return NNUE_BASE;
+    }
+    xcr0 = _xgetbv(0);
+    __cpuidex(info, 7, 0);
+    if ((xcr0 & 6) != 6 || !(info[1] & (1 << 5))) {
+        return NNUE_BASE;
+    }
+    /* XMM/YMM, opmask and ZMM state, plus AVX-512F and AVX-512BW. */
+    if ((xcr0 & 0xe6) == 0xe6 && (info[1] & 0x40010000) == 0x40010000) {
+        return nnue_avx512;
+    }
+    return nnue_avx2;
+#else
+    if (__builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw")) {
+        return nnue_avx512;
+    }
+    return __builtin_cpu_supports("avx2") ? nnue_avx2 : NNUE_BASE;
+#endif
+}
+#else
+static NnueKernel
+select_kernel(void)
+{
+    return NNUE_BASE;
+}
+#endif
+
+static double
+nnue_update(NnueAccumulator *acc, uint64_t own, uint64_t enemy)
+{
+    int32_t output = g_nnue.kernel(acc, own, enemy);
+#ifndef NDEBUG
+    NnueAccumulator reference = {0};
+    int32_t expected = nnue_scalar(&reference, own, enemy);
+    assert(output == expected);
+    assert(memcmp(acc->sum, reference.sum, sizeof(acc->sum)) == 0);
+#endif
+    return (double) output * g_nnue.scale;
 }
 
-/* Integer arithmetic only, then one exact scaling, so every build returns the same value. */
 double
 nnue_evaluate(const BoardState *board, int player)
 {
-    int16_t own[NNUE_HIDDEN];
-    int16_t opposing[NNUE_HIDDEN];
+    NnueAccumulator acc = {0};
     int opponent = player == BLACK ? WHITE : BLACK;
-    nnue_sum_bits(own, 0, board->bits[player]);
-    nnue_sum_bits(opposing, 1, board->bits[opponent]);
-    return nnue_combine(own, opposing);
+    return nnue_update(&acc, board->bits[player], board->bits[opponent]);
 }

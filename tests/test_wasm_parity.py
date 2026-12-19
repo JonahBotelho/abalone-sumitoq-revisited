@@ -33,10 +33,10 @@ ROOT = Path(__file__).resolve().parents[1]
 STATIC = ROOT / "abalone" / "static"
 RUNNER = Path(__file__).with_name("wasm_parity.mjs")
 NODE = shutil.which("node")
-ENGINES = ("mt", "st")
+ENGINES = ("mt", "st", "scalar")
 WASM_BUILT = all(
     (STATIC / "wasm" / filename).is_file()
-    for filename in ("abalone_engine.wasm", "abalone_engine_st.wasm")
+    for filename in ("abalone_engine.wasm", "abalone_engine_st.wasm", "abalone_engine_st_scalar.wasm")
 )
 # Same position as NativeRegressionTests.test_three_on_two_push_ejects_outer_marble.
 PUSH_TOKEN = "a1b,a2b,a3b,a4b,a5b,b1b,e5b,e6b,e7b,e8w,e9w,h8w,h9w,i5w,i6w,i7w,i8w,i9w|0-0"
@@ -112,7 +112,8 @@ class StaticHostingTests(unittest.TestCase):
     def test_vercel_json_enforces_coop_coep_and_wasm_mime(self):
         config = json.loads((ROOT / "vercel.json").read_text(encoding="utf-8"))
         self.assertEqual(config["outputDirectory"], "abalone/static")
-        for path in ("/", "/agents.json", "/wasm/abalone_engine.wasm", "/wasm/abalone_engine_st.wasm"):
+        for path in ("/", "/agents.json", "/wasm/abalone_engine.wasm", "/wasm/abalone_engine_st.wasm",
+                     "/wasm/abalone_engine_st_scalar.wasm"):
             with self.subTest(path=path):
                 headers = {
                     header["key"].lower(): header["value"]
@@ -135,6 +136,8 @@ class StaticHostingTests(unittest.TestCase):
                     ("/", "text/html"),
                     ("/agents.json", "application/json"),
                     ("/wasm/abalone_engine.wasm", "application/wasm"),
+                    ("/wasm/abalone_engine_st.wasm", "application/wasm"),
+                    ("/wasm/abalone_engine_st_scalar.wasm", "application/wasm"),
                 ):
                     with self.subTest(path=path), closing(http.client.HTTPConnection(*server.server_address, timeout=5)) as connection:
                         connection.request("GET", path)
@@ -160,7 +163,7 @@ class StaticHostingTests(unittest.TestCase):
                 thread.join()
 
 
-@unittest.skipUnless(NODE and WASM_BUILT, "Node.js and both compiled Wasm bundles are required")
+@unittest.skipUnless(NODE and WASM_BUILT, "Node.js and all compiled Wasm bundles are required")
 class WasmParityTests(unittest.TestCase):
     def run_cases(self, cases):
         for engine in ENGINES:

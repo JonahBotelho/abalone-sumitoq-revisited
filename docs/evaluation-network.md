@@ -1,6 +1,6 @@
 # Evaluation network
 
-`tournament-belgian-3` adds a small learned correction to its weighted evaluation. The network was trained on self-play positions searched by the engine itself, and it runs inside the same shared C engine in the native extension and both Wasm bundles.
+`tournament-belgian-3` adds a small learned correction to its weighted evaluation. The network was trained on self-play positions searched by the engine itself, and it runs inside the same shared C engine in the native extension and all Wasm bundles.
 
 ## Results
 
@@ -69,7 +69,9 @@ The network has 122 inputs (own and opposing marble on each cell), one hidden la
 | Output bias | `int32` | 127 × 4096 per unit |
 | Final score | output × `scale` | one marble = 42225.031 score units |
 
-Each side's half of the hidden layer depends only on that side's marbles, so the search caches the two partial sums by bitboard in its per-search evaluation cache. The native build sums them with SSE2 and the Wasm build with plain C. Both produce the same integers, so native and browser results stay identical.
+Each search worker stores a running sum of the input rows for the last evaluated position. Two bitboards identify which marbles contributed to the sum from the root player's perspective. When the position changes, the worker subtracts rows for removed marbles and adds rows for new ones. This also handles pushes, ejections, cache hits that skip intermediate positions and returns to a different branch. Clipping applies only to the temporary values used for the output. The two masks and 128 signed 16-bit sums take 272 bytes per worker.
+
+On x86-64 the engine selects AVX-512F with BW, AVX2 or SSE2 at load time, depending on CPU and operating system support. The browser uses the SSE2 operations compiled to WebAssembly SIMD128 when available. Portable C covers other targets. Debug builds check the running sum and output against a fresh scalar evaluation.
 
 The blob stores the nine paired weights it was trained against. A search adds the network only when its own weights equal those nine values, which today means `tournament-belgian-3` alone. Every other preset searches exactly as before. The `SEARCH_NNUE` feature bit (4096) turns the network on or off for all searches.
 
@@ -81,7 +83,7 @@ The blob stores the nine paired weights it was trained against. A search adds th
 | --- | --- |
 | `abalone/ai/networks/tournament-belgian-3.bin` | Source blob |
 | `abalone/_native_src/network.h` | Generated C array compiled into every build |
-| `abalone/_native_src/eval.c` | Loader, cache and integer evaluation |
+| `abalone/_native_src/eval.c`, `nnue_simd.h` | Loader, incremental integer evaluation and vector kernels |
 | `abalone/ai/network.py` | `network_fingerprint(weights)`, used by the opening book and `agents.json` |
 | `scripts/network_selfplay.py` | Self-play data generator |
 | `scripts/train_network.py` | Trainer and blob writer (needs PyTorch) |

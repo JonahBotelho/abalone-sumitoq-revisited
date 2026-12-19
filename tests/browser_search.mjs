@@ -1,5 +1,6 @@
 // Exercise the real browser session, worker protocol and Wasm fallback under Node.
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Worker as NodeWorker, isMainThread, parentPort, workerData } from 'node:worker_threads';
@@ -8,7 +9,11 @@ import { BLACK, WHITE, BrowserGameSession, createLayout } from '../abalone/stati
 if (!isMainThread) {
     globalThis.self = globalThis;
     self.postMessage = message => parentPort.postMessage(message);
-    await import(workerData);
+    if (workerData.noSimd) {
+        self.crossOriginIsolated = true;
+        WebAssembly.validate = () => false;
+    }
+    await import(workerData.url);
     parentPort.on('message', data => self.onmessage({ data }));
 } else {
     // Simulate both a desktop and a constrained device, including on one-core CI.
@@ -24,13 +29,30 @@ if (!isMainThread) {
     };
     globalThis.Worker = class {
         constructor(url) {
-            this.thread = new NodeWorker(new URL(import.meta.url), { workerData: url.href });
+            this.thread = new NodeWorker(new URL(import.meta.url), { workerData: { url: url.href } });
             this.thread.on('message', data => this.onmessage({ data }));
             this.thread.on('error', error => this.onerror(error));
         }
         postMessage(data) { this.thread.postMessage(data); }
         terminate() { this.thread.terminate(); }
     };
+
+    // A browser can offer shared memory without supporting SIMD.
+    const url = new URL('../abalone/static/engine-worker.js', import.meta.url);
+    const portable = new NodeWorker(new URL(import.meta.url), { workerData: { url: url.href, noSimd: true } });
+    try {
+        portable.postMessage({ id: 1, type: 'init' });
+        const [info] = await once(portable, 'message');
+        assert(info.ok, info.error);
+        assert.equal(info.threaded, false);
+        assert.match(info.fallbackReason, /SIMD/);
+        portable.postMessage({ id: 2, type: 'legalMoves', cells: createLayout('standard'), player: BLACK });
+        const [legal] = await once(portable, 'message');
+        assert(legal.ok, legal.error);
+        assert(legal.moves.length > 0);
+    } finally {
+        await portable.terminate();
+    }
 
     const session = new BrowserGameSession();
     try {
