@@ -15,4 +15,5 @@ Longer reference material belongs in [docs/](../docs/). Link to it from here ins
 
 | Date | Topic | Branch |
 | --- | --- | --- |
+| 2026-12-19 | [Shared C search speed and strategy trials](2026-12-19-search-optimization.md) | `perf/optimization-improvements` |
 | 2026-12-18 | [Learned evaluation network for `tournament-belgian-3`](2026-12-18-learned-eval.md) | `feat/learned-eval` |

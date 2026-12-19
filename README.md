@@ -245,6 +245,7 @@ abalone/
   static/               # Static browser app (index.html, script.js, session.js, engine-worker.js, agents.json, wasm/)
 docs/
   benchmarking-and-tuning.md  # Match, duel, gauntlet, adaptive tuning, and native benchmark guide
+  search-optimization.md      # Shared C search measurements and reproduction steps
   evaluation-network.md       # Learned evaluation: design, results, and retraining
   state-space-and-api.md      # Position-list formats, Python Board API, and HTTP /api/* reference
 scripts/
@@ -279,6 +280,7 @@ python -m unittest discover -s tests -v
 
 ## Reference Guides
 
+- [Shared C Search Measurements](docs/search-optimization.md) — fixed-depth and timed results for native and browser play.
 - [Benchmarking & Adaptive Tuning](docs/benchmarking-and-tuning.md) — `run.py match`, `run.py duel`, gauntlets, checkpointed tuning, `run.py profile`, and `scripts/benchmark_native.py`.
 - [Evaluation Network](docs/evaluation-network.md) — architecture, training data, match results, and how to retrain the learned evaluation.
 - [State-Space Tooling & Local API](docs/state-space-and-api.md) — `.input`/`.board`/`.move` formats, Python `Board` / `generate_legal_moves` usage, and `/api/*` endpoint specification.
