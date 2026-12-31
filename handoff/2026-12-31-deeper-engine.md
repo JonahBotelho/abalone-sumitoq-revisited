@@ -14,6 +14,8 @@ Against the previous version (`94aef39`) over all three layouts, complete games,
 
 By layout: Belgian Daisy +142, German Daisy +161, standard +63.
 
+With four threads per side and the same clock, 120 fresh games gave 53 wins, 44 draws and 23 losses, or +89 Elo [+53, +127], at average depth 17.48 against 15.38. By layout: Belgian Daisy +117, German Daisy +98, standard +53.
+
 The search changes also helped presets without a network. Same setup at 50 ms per move, 300 games each:
 
 | Preset | Wins | Draws | Losses | Elo |
@@ -34,7 +36,7 @@ Finished depth with 19 helper threads on the 21 positions in `tests/fixtures/sea
 
 In desktop Chrome with the threaded Wasm engine and five seconds, the first six plies on each layout averaged depth 20.6 against 18.9 (three runs of this version and two of the previous one).
 
-With the same threads, a full depth-30 search of the starting position took 84 s on Belgian Daisy and 45 s on German Daisy. Standard finished depth 29 in 190 s. This is selective search, as before: many lines are cut shorter than the stated depth.
+With the same threads, a full depth-30 search of the starting position took 84 s on Belgian Daisy and 45 s on German Daisy. Standard took 353 s. This is selective search, as before: many lines are cut shorter than the stated depth.
 
 ## What changed
 
@@ -92,7 +94,8 @@ All with the new network. Matches of up to 800 games, stopped early once a gain 
 ## Checks
 
 - 157 tests pass (1 skipped), including native and Wasm parity in all three bundles. `check-core` verified 50,000 positions with assertions on.
-- The opening book was rebuilt at depth 25 with the new network: 179 positions in 25 minutes and 54 billion nodes. The previous book needed 52 minutes and 101 billion.
+- The opening book was rebuilt with the new network, first at depth 25 (25 minutes and 54 billion nodes, where the previous book needed 52 minutes and 101 billion) and then at depth 30: 179 positions in 2 hours 35 minutes and 393 billion nodes. It now also covers searches that ask for depth 26 to 30.
+- The depth-30 book changes 32 of the 179 moves. Both moves were played out from those positions, 768 games at 200 ms per move. The new moves scored 0.533 and the old ones 0.546, a gap of −0.013 [−0.040, +0.014], so the deeper book is not measurably stronger or weaker.
 
 ## Pitfalls
 

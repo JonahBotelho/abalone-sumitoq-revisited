@@ -26,13 +26,16 @@ from scripts import build_opening_book
 from scripts.build_opening_book import opening_positions
 
 
+BOOK_DEPTH = 30
+
+
 class OpeningBookTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.agent = get_agent("tournament-belgian-3")
         cls.board = Board()
         cls.board.setup_layout("belgian_daisy")
-        cls.config = AgentConfig(depth=25, time_budget_ms=20, use_opening_book=True, remaining_game_moves=80)
+        cls.config = AgentConfig(depth=BOOK_DEPTH, time_budget_ms=20, use_opening_book=True, remaining_game_moves=80)
         cls.resolved = resolve_agent_config(cls.agent, cls.config)
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is required")
@@ -73,7 +76,7 @@ class OpeningBookTests(unittest.TestCase):
 
     def test_published_book_covers_all_starts_and_every_reply(self):
         book = load_book()
-        self.assertEqual(book["settings"], book_settings(self.agent, 25))
+        self.assertEqual(book["settings"], book_settings(self.agent, BOOK_DEPTH))
         expected = set()
         continuations = book["entries"] if book["covered_plies"] == 3 else None
         for label, board, player in opening_positions(continuations=continuations):
@@ -84,7 +87,7 @@ class OpeningBookTests(unittest.TestCase):
                 result = choose_move_with_info(board, player, config=self.config, agent=self.agent)
                 self.assertEqual(result.decision_source, "opening_book")
                 self.assertEqual(result.nodes, 0)
-                self.assertEqual(result.completed_depth, 25)
+                self.assertEqual(result.completed_depth, BOOK_DEPTH)
                 self.assertFalse(result.timed_out)
                 self.assertTrue(board.is_legal_move(result.move, player))
                 self.assertEqual(result.move.to_notation(), book["entries"][key]["move"])
@@ -98,7 +101,7 @@ class OpeningBookTests(unittest.TestCase):
             dict(depth=self.agent.default_depth - 1), dict(depth=self.config.depth + 1),
             dict(opening_seed=0), dict(root_candidate_limit=2), dict(analysis_evaluator_id="other"),
             dict(avoid_move=generate_legal_moves(self.board, BLACK)[0]),
-            dict(remaining_game_moves=34), dict(max_quiescence_depth=2), dict(tie_break="first"),
+            dict(remaining_game_moves=39), dict(max_quiescence_depth=2), dict(tie_break="first"),
         ]:
             with self.subTest(overrides=overrides):
                 config = replace(self.resolved, **overrides)
@@ -116,7 +119,7 @@ class OpeningBookTests(unittest.TestCase):
                       {"score": float("inf"), "move": move}, {"score": 10**500, "move": move}]:
             with self.subTest(entry=entry):
                 self.assertIsNone(read_entry({key: entry}, self.board, BLACK))
-        settings = book_settings(self.agent, 25)
+        settings = book_settings(self.agent, BOOK_DEPTH)
         for overrides in [dict(version=1), dict(weights=[]), dict(depth=18), dict(agent_id="other"),
                           dict(network=None), dict(network="0" * 16)]:
             book = {"settings": settings | overrides, "entries": {key: {"score": 0, "move": move}}}

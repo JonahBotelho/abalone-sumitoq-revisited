@@ -153,7 +153,7 @@ python scripts/train_network.py runs/data_g1 runs/data_g2 runs/data_g3 runs/data
 python scripts/embed_network.py abalone/ai/networks/tournament-belgian-3.bin
 python setup.py build_ext --inplace --force
 python scripts/build_wasm.py
-python scripts/build_opening_book.py --depth 25 --budget-ms 240000
+python scripts/build_opening_book.py --depth 30 --budget-ms 1200000
 python -m unittest discover -s tests -v
 ```
 

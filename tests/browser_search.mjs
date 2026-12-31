@@ -65,7 +65,7 @@ if (!isMainThread) {
         };
 
         {
-            assert.equal((await session.configure({ ...config, ai_depth: 25 })).ok, true);
+            assert.equal((await session.configure({ ...config, ai_depth: 30 })).ok, true);
             let count = 0, continuations = 0;
             for (const layout of ['standard', 'belgian_daisy', 'german_daisy']) {
                 await session.configure({ board_layout: layout });
@@ -74,7 +74,7 @@ if (!isMainThread) {
                 const { moves } = await session._legalMoves();
                 const first = await session.applyAgentMove();
                 assert.equal(first.search.decision_source, 'opening_book');
-                assert.equal(first.search.completed_depth, 25);
+                assert.equal(first.search.completed_depth, 30);
                 assert.equal(first.search.nodes, 0);
                 const afterFirst = session.cells;
                 count++;
@@ -85,9 +85,9 @@ if (!isMainThread) {
                     assert(child.legal);
                     session.cells = Uint8Array.from(child.cells);
                     session.scores = child.scores;
-                    const reply = await session._bookResult(agent, 25, 79, null);
+                    const reply = await session._bookResult(agent, 30, 79, null);
                     assert(reply?.move, `Missing reply for ${layout} ${marbles}/${dirIdx}`);
-                    assert.equal(reply.completedDepth, 25);
+                    assert.equal(reply.completedDepth, 30);
                     count++;
                 }
                 if (session.openingBook.covered_plies === 3) {
@@ -101,8 +101,8 @@ if (!isMainThread) {
                         assert(child.legal);
                         session.cells = Uint8Array.from(child.cells);
                         session.scores = child.scores;
-                        const second = await session._bookResult(agent, 25, 78, null);
-                        assert.equal(second?.completedDepth, 25, `Missing continuation for ${layout}`);
+                        const second = await session._bookResult(agent, 30, 78, null);
+                        assert.equal(second?.completedDepth, 30, `Missing continuation for ${layout}`);
                         continuations++;
                     }
                 }
@@ -112,8 +112,8 @@ if (!isMainThread) {
 
             // Check the eligibility and fallback paths on a real, covered position.
             await session.reset();
-            assert.equal((await session._bookResult(agent, 25, 80, null)).completedDepth, 25);
-            assert.equal(await session._bookResult(agent, 25, 34, null), null);
+            assert.equal((await session._bookResult(agent, 25, 80, null)).completedDepth, 30);
+            assert.equal(await session._bookResult(agent, 25, 39, null), null);
             assert.equal(await session._bookResult(agent, 25, 80, {}), null);
             assert.equal(await session._bookResult({ ...agent, tie_break: 'first' }, 25, 80, null), null);
             assert.equal(await session._bookResult({ ...agent, weights: [] }, 25, 80, null), null);

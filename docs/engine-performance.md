@@ -4,7 +4,7 @@
 
 ## Update of 31 December 2026
 
-A larger [evaluation network](evaluation-network.md) and a table that is kept between turns made `tournament-belgian-3` both stronger and deeper. In 402 complete games at one second per move and one thread per side, it scored 205 wins, 126 draws and 71 losses against the previous version, or +120 Elo with a 95% interval from +98 to +144. The search changes alone gave `tournament-standard`, `kyle` and `jonah`, which have no network, between +72 and +88 Elo over 300 games each at 50 ms per move. On the 21 positions below with 19 helpers and five seconds, average finished depth rose from 21.7 to 23.8 and the deepest from 25 to 28. With 60 seconds per position, 14 of the 21 finished depth 30. The older sections describe the first round of this work and were measured before the network existed. The [handoff note](../handoff/2026-12-31-deeper-engine.md) lists each change with its match and the ideas that did not help.
+A larger [evaluation network](evaluation-network.md) and a table that is kept between turns made `tournament-belgian-3` both stronger and deeper. In 402 complete games at one second per move and one thread per side, it scored 205 wins, 126 draws and 71 losses against the previous version, or +120 Elo with a 95% interval from +98 to +144. With four threads per side, 120 more games gave +89 Elo, with an interval from +53 to +127. The search changes alone gave `tournament-standard`, `kyle` and `jonah`, which have no network, between +72 and +88 Elo over 300 games each at 50 ms per move. On the 21 positions below with 19 helpers and five seconds, average finished depth rose from 21.7 to 23.8 and the deepest from 25 to 28. With 60 seconds per position, 14 of the 21 finished depth 30. The older sections describe the first round of this work and were measured before the network existed. The [handoff note](../handoff/2026-12-31-deeper-engine.md) lists each change with its match and the ideas that did not help.
 
 ## Findings
 
@@ -171,13 +171,15 @@ This is an offline experiment that can take several hours. The script saves each
 
 ## Opening book
 
-The published book contains 179 positions searched to depth 25 with the [evaluation network](evaluation-network.md). These cover the first move as Black and a response as White to each of the 176 legal Black openings across all layouts. Offline generation on a Core i7-13650HX laptop took about 25 minutes, with a four-minute budget per position, and searched 54 billion nodes. All 179 completed the requested depth. The previous book took 52 minutes and 101 billion nodes to reach the same depth on that laptop.
+The published book contains 179 positions searched to depth 30 with the [evaluation network](evaluation-network.md). These cover the first move as Black and a response as White to each of the 176 legal Black openings across all layouts. Offline generation on a Core i7-13650HX laptop took 2 hours 35 minutes, with a 20-minute budget per position, and searched 393 billion nodes. All 179 completed the requested depth, and the slowest took just under ten minutes.
+
+The book now also answers searches that ask for depth 26 to 30, which the depth-25 book could not. It picks a different move in 32 of the 179 positions. Playing both moves out from those 32 at 200 ms per move, 768 games in total, showed no measurable difference: the new moves scored 0.533 and the old ones 0.546, a gap of −0.013 with a 95% interval from −0.040 to +0.014.
 
 | Layout | Black's book move | Possible first moves covered as White | Offline time for Black's first move |
 | --- | --- | ---: | ---: |
-| Standard | `3:a2d5` | 44 | 18.27 s |
-| Belgian Daisy | `3:i9f6` | 52 | 13.96 s |
-| German Daisy | `2:g7e7` | 80 | 5.00 s |
+| Standard | `3:a1d4` | 44 | 352.78 s |
+| Belgian Daisy | `3:i9f6` | 52 | 84.43 s |
+| German Daisy | `2:g7e7` | 80 | 45.39 s |
 
 The book stores the exact side to move, scores and board. A lookup checks the agent, weights, network fingerprint, tie break, quiescence settings, requested depth and legality. An approaching game limit, a repeated move to avoid, a seeded opening or an analysis request for root alternatives skips the book. The human-play clients use it automatically for compatible searches. AI matches and direct engine timing bypass it.
 
@@ -186,7 +188,7 @@ A book entry reports the **offline** completed depth and zero live search nodes.
 Build the three roots and all replies to a legal first move with
 
 ```bash
-python scripts/build_opening_book.py --depth 25 --budget-ms 120000 --output build/opening-book.json
+python scripts/build_opening_book.py --depth 30 --budget-ms 1200000 --output build/opening-book.json
 ```
 
 To continue after a timeout, repeat with `--resume` and a larger budget. Add `--extend-black` to search Black's next turn after each reply to the chosen book opening. Use `--roots-only` for a quick run. With `--jobs 2` two positions share the available CPU threads. Positions are saved individually and only after a complete search at the requested depth. Parallel runs can choose different legal moves. The game reads `abalone/static/opening-book.json`.
