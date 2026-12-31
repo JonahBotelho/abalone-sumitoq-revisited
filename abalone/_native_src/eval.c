@@ -38,10 +38,10 @@ typedef struct {
 struct EvalCache {
     ProfileEntry profiles[2][PROFILE_CACHE_SIZE];
     ScoreEntry scores[SCORE_CACHE_SIZE];
-    NnueAccumulator network;
+    NnueAccumulator network[2]; /* the last position evaluated with each side to move */
 };
 
-static double nnue_update(NnueAccumulator *acc, uint64_t own, uint64_t enemy);
+static double nnue_update(NnueAccumulator acc[2], uint64_t own, uint64_t enemy, int own_move);
 
 /* Visit each connected marble once. The frontier and unvisited set are
  * disjoint, so we can stop when no remaining component can beat the largest. */
@@ -183,15 +183,13 @@ evaluate_weighted_native(const BoardState *board, int player, const double *weig
 {
     int opponent = player == BLACK ? WHITE : BLACK;
     ColorProfile friendly, enemy;
-    double score;
+    /* Match a search with this player to move: a paired network replaces the weighted sum. */
+    if ((get_search_features() & SEARCH_NNUE) && nnue_matches(weights)) {
+        return nnue_evaluate(board, player, 1);
+    }
     compute_profile(board->bits[player], &friendly);
     compute_profile(board->bits[opponent], &enemy);
-    score = score_profiles(board, player, opponent, weights, &friendly, &enemy);
-    /* Match the search: the paired network is part of these weights' evaluation. */
-    if ((get_search_features() & SEARCH_NNUE) && nnue_matches(weights)) {
-        score += nnue_evaluate(board, player);
-    }
-    return score;
+    return score_profiles(board, player, opponent, weights, &friendly, &enemy);
 }
 
 static const ColorProfile *
@@ -208,7 +206,7 @@ cached_profile(EvalCache *cache, int side, uint64_t friendly)
 
 /* A context keeps a fixed root side and weight vector throughout the search. */
 double
-evaluate_cached(const BoardState *board, int player, SearchContext *ctx)
+evaluate_cached(const BoardState *board, int player, SearchContext *ctx, int own_move)
 {
     uint64_t key = board->zhash;
     int opponent = player == BLACK ? WHITE : BLACK;
@@ -218,6 +216,10 @@ evaluate_cached(const BoardState *board, int player, SearchContext *ctx)
     double score;
     if (ctx->eval_cache == NULL) {
         ctx->eval_cache = (EvalCache *) calloc(1, sizeof(EvalCache));
+    }
+    if (ctx->features & SEARCH_NNUE) {
+        return ctx->eval_cache == NULL ? nnue_evaluate(board, player, own_move)
+            : nnue_update(ctx->eval_cache->network, board->bits[player], board->bits[opponent], own_move);
     }
     if (key != 0 && ctx->eval_cache != NULL) {
         entry = &ctx->eval_cache->scores[(key ^ (key >> 32)) & (SCORE_CACHE_SIZE - 1)];
@@ -232,9 +234,6 @@ evaluate_cached(const BoardState *board, int player, SearchContext *ctx)
     friendly = cached_profile(ctx->eval_cache, 0, board->bits[player]);
     enemy = cached_profile(ctx->eval_cache, 1, board->bits[opponent]);
     score = score_profiles(board, player, opponent, ctx->weights, friendly, enemy);
-    if (ctx->features & SEARCH_NNUE) {
-        score += nnue_update(&ctx->eval_cache->network, board->bits[player], board->bits[opponent]);
-    }
     if (entry != NULL) {
         entry->key = key;
         entry->score = score;
@@ -242,17 +241,17 @@ evaluate_cached(const BoardState *board, int player, SearchContext *ctx)
     return score;
 }
 
-typedef int32_t (*NnueKernel)(NnueAccumulator *, uint64_t, uint64_t);
+typedef int32_t (*NnueKernel)(const NnueAccumulator *, NnueAccumulator *, uint64_t, uint64_t, int);
 static NnueKernel select_kernel(void);
 
 /* Weights are stored by bit index so the set bits of each bitboard address them directly. */
 typedef struct {
     int16_t input[2][64][NNUE_HIDDEN];
     int16_t bias[NNUE_HIDDEN];
-    int16_t output[NNUE_HIDDEN];
-    int32_t output_bias;
+    int16_t output[2][NNUE_HIDDEN]; /* [evaluating side to move] */
+    int32_t output_bias[2];
     double scale;
-    double weights[FEATURE_COUNT]; /* the weighted evaluation this network corrects */
+    double weights[FEATURE_COUNT]; /* searches with exactly these weights use the network */
     uint64_t fingerprint;          /* FNV-1a of the loaded blob */
     NnueKernel kernel;
     int ready;
@@ -292,10 +291,10 @@ read_i16(const uint8_t *p)
     return (int16_t) ((uint16_t) p[0] | ((uint16_t) p[1] << 8));
 }
 
-/* Layout, little-endian: "ABNN", version 2, hidden count, float64 scale, the nine float64
- * evaluation weights it was trained against, then int16 input weights
- * [own, opposing][cell in board order][hidden], int16 biases, int16 output weights and an
- * int32 output bias. */
+/* Layout, little-endian: "ABNN", version 3, hidden count, float64 scale, the nine float64
+ * evaluation weights of the preset that uses it, then int16 input weights
+ * [own, opposing][cell in board order][hidden], int16 biases, int16 output weights and int32
+ * output biases. Both outputs store the evaluating side to move first. */
 int
 nnue_load(const uint8_t *data, size_t size)
 {
@@ -308,14 +307,14 @@ nnue_load(const uint8_t *data, size_t size)
     int byte;
 
     nnue_clear();
-    if (data == NULL || size < NNUE_HEADER_SIZE || memcmp(data, "ABNN", 4) != 0 || read_u32(data + 4) != 2U) {
+    if (data == NULL || size < NNUE_HEADER_SIZE || memcmp(data, "ABNN", 4) != 0 || read_u32(data + 4) != 3U) {
         return 0;
     }
     hidden = read_u32(data + 8);
     if (hidden == 0 || hidden > NNUE_HIDDEN) {
         return 0;
     }
-    expected = NNUE_HEADER_SIZE + 2 * (2 * CELL_COUNT * hidden + 2 * hidden) + 4;
+    expected = NNUE_HEADER_SIZE + 2 * (2 * CELL_COUNT * hidden + 3 * hidden) + 8;
     if (size != expected) {
         return 0;
     }
@@ -338,10 +337,19 @@ nnue_load(const uint8_t *data, size_t size)
     for (unit = 0; unit < hidden; ++unit, p += 2) {
         g_nnue.bias[unit] = read_i16(p);
     }
-    for (unit = 0; unit < hidden; ++unit, p += 2) {
-        g_nnue.output[unit] = read_i16(p);
+    for (side = 1; side >= 0; --side) {
+        int64_t reach = 0;
+        for (unit = 0; unit < hidden; ++unit, p += 2) {
+            g_nnue.output[side][unit] = read_i16(p);
+            reach += abs(g_nnue.output[side][unit]);
+        }
+        g_nnue.output_bias[side] = (int32_t) read_u32(data + size - 4 * (size_t) (side + 1));
+        /* The kernels sum 32-bit products, so no board may be able to overflow them. */
+        if (reach * NNUE_CLIP * NNUE_CLIP + llabs((long long) g_nnue.output_bias[side]) > INT32_MAX) {
+            nnue_clear();
+            return 0;
+        }
     }
-    g_nnue.output_bias = (int32_t) read_u32(p);
     g_nnue.fingerprint = 1469598103934665603ULL;
     for (p = data; p < data + size; ++p) {
         g_nnue.fingerprint = (g_nnue.fingerprint ^ *p) * 1099511628211ULL;
@@ -381,8 +389,8 @@ nnue_fingerprint(const double *weights)
     return (get_search_features() & SEARCH_NNUE) && nnue_matches(weights) ? g_nnue.fingerprint : 0;
 }
 
-/* The network learned a correction to one weight vector, so only searches with exactly those
- * weights use it. Other presets keep their plain weighted evaluation. */
+/* The network belongs to one preset, so only searches with exactly its weights use it.
+ * Other presets keep their weighted evaluation. */
 int
 nnue_matches(const double *weights)
 {
@@ -403,34 +411,37 @@ nnue_matches(const double *weights)
  * full sum. Clip only the temporary value used for the dot product. */
 #if (!defined(_M_X64) && !defined(__SSE2__)) || !defined(NDEBUG)
 static int32_t
-nnue_scalar(NnueAccumulator *acc, uint64_t own, uint64_t enemy)
+nnue_scalar(const NnueAccumulator *from, NnueAccumulator *to, uint64_t own, uint64_t enemy, int own_move)
 {
-    int32_t total = g_nnue.output_bias;
+    int32_t total = g_nnue.output_bias[own_move];
     int unit, side;
+    if (from != to) {
+        memcpy(to->sum, from->sum, sizeof(to->sum));
+    }
     for (side = 0; side < 2; ++side) {
         uint64_t bits = side == 0 ? own : enemy;
-        uint64_t removed = acc->bits[side] & ~bits;
-        uint64_t added = bits & ~acc->bits[side];
-        acc->bits[side] = bits;
+        uint64_t removed = from->bits[side] & ~bits;
+        uint64_t added = bits & ~from->bits[side];
+        to->bits[side] = bits;
         while (removed) {
             const int16_t *row = g_nnue.input[side][first_set_bit(removed)];
             for (unit = 0; unit < NNUE_HIDDEN; ++unit) {
-                acc->sum[unit] = (int16_t) (acc->sum[unit] - row[unit]);
+                to->sum[unit] = (int16_t) (to->sum[unit] - row[unit]);
             }
             removed &= removed - 1;
         }
         while (added) {
             const int16_t *row = g_nnue.input[side][first_set_bit(added)];
             for (unit = 0; unit < NNUE_HIDDEN; ++unit) {
-                acc->sum[unit] = (int16_t) (acc->sum[unit] + row[unit]);
+                to->sum[unit] = (int16_t) (to->sum[unit] + row[unit]);
             }
             added &= added - 1;
         }
     }
     for (unit = 0; unit < NNUE_HIDDEN; ++unit) {
-        int value = (int16_t) (acc->sum[unit] + g_nnue.bias[unit]);
+        int value = (int16_t) (to->sum[unit] + g_nnue.bias[unit]);
         value = value < 0 ? 0 : value > NNUE_CLIP ? NNUE_CLIP : value;
-        total += value * g_nnue.output[unit];
+        total += value * value * g_nnue.output[own_move][unit];
     }
     return total;
 }
@@ -499,23 +510,34 @@ select_kernel(void)
 }
 #endif
 
-static double
-nnue_update(NnueAccumulator *acc, uint64_t own, uint64_t enemy)
+static int
+nnue_distance(const NnueAccumulator *acc, uint64_t own, uint64_t enemy)
 {
-    int32_t output = g_nnue.kernel(acc, own, enemy);
+    return popcount_bits(acc->bits[0] ^ own) + popcount_bits(acc->bits[1] ^ enemy);
+}
+
+/* A child is one move from its parent, which had the other side to move, but two from its last
+ * sibling. Continue from whichever sum needs fewer rows and leave the other one in place. */
+static double
+nnue_update(NnueAccumulator acc[2], uint64_t own, uint64_t enemy, int own_move)
+{
+    NnueAccumulator *to = &acc[own_move];
+    const NnueAccumulator *from = nnue_distance(&acc[!own_move], own, enemy) < nnue_distance(to, own, enemy) ?
+        &acc[!own_move] : to;
+    int32_t output = g_nnue.kernel(from, to, own, enemy, own_move);
 #ifndef NDEBUG
     NnueAccumulator reference = {0};
-    int32_t expected = nnue_scalar(&reference, own, enemy);
+    int32_t expected = nnue_scalar(&reference, &reference, own, enemy, own_move);
     assert(output == expected);
-    assert(memcmp(acc->sum, reference.sum, sizeof(acc->sum)) == 0);
+    assert(memcmp(to->sum, reference.sum, sizeof(to->sum)) == 0);
 #endif
     return (double) output * g_nnue.scale;
 }
 
 double
-nnue_evaluate(const BoardState *board, int player)
+nnue_evaluate(const BoardState *board, int player, int own_move)
 {
     NnueAccumulator acc = {0};
     int opponent = player == BLACK ? WHITE : BLACK;
-    return nnue_update(&acc, board->bits[player], board->bits[opponent]);
+    return (double) g_nnue.kernel(&acc, &acc, board->bits[player], board->bits[opponent], own_move) * g_nnue.scale;
 }

@@ -285,21 +285,15 @@ class WasmParityTests(unittest.TestCase):
             self.assertAlmostEqual(expected[case_id], fixture, msg=case_id)
 
         push = Board.from_compact_token(PUSH_TOKEN)
-        # A feature-only comparison cannot detect a missing or stale network.
-        # Add the independent integer reference to the plain native evaluation.
+        # A feature-only comparison cannot detect a missing or stale network,
+        # so compare with the independent integer reference.
         weights = ordered_weights(get_agent_weights("tournament-belgian-3"))
         blob = test_network.BLOB.read_bytes()
-        features = native.require_available()._set_search_features(0)
-        try:
-            native.require_available()._set_search_features(features & ~test_network.SEARCH_NNUE)
-            for index, board in enumerate([push, *(b for b, _ in test_network.random_boards(12))]):
-                for player in (BLACK, WHITE):
-                    key = f"network-{index}-{player}"
-                    cases.append(evaluation_case(key, "evaluate", board, player, weights))
-                    plain = native.evaluate_weighted(board, player, weights)
-                    expected[key] = plain + test_network.reference(blob, board, player)
-        finally:
-            native.require_available()._set_search_features(features)
+        for index, board in enumerate([push, *(b for b, _ in test_network.random_boards(12))]):
+            for player in (BLACK, WHITE):
+                key = f"network-{index}-{player}"
+                cases.append(evaluation_case(key, "evaluate", board, player, weights))
+                expected[key] = test_network.reference(blob, board, player)
         for active, (feature, fixture) in enumerate(zip(FEATURE_ORDER, [0, 29, -4, -1, 5, 2, 3, 7, -1], strict=True)):
             one_hot = ZERO_WEIGHTS.copy()
             one_hot[active] = 1.0

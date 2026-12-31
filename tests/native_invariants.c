@@ -66,8 +66,8 @@ main(void)
             int n = generate_legal_moves_native(&board, side, legal);
             int nt = 0;
             SearchContext *ctx = &contexts[side - 1];
-            double parent = nnue_evaluate(&board, side);
-            CHECK(evaluate_cached(&board, side, ctx) == parent);
+            double parent = nnue_evaluate(&board, side, 1);
+            CHECK(evaluate_cached(&board, side, ctx, 1) == parent);
             CHECK(n > 0 && n == generate_search_moves_native(&board, side, order.keys));
             for (i = 0; i < n; ++i) {
                 const NativeMove *move = &legal[i];
@@ -79,8 +79,8 @@ main(void)
                 apply_move_with_info_native(&child, move, side, pushed, &np, &ejected);
                 CHECK(np >= 0 && np < move->count);
                 if (i == 0 || np) {
-                    CHECK(evaluate_cached(&child, side, ctx) == nnue_evaluate(&child, side));
-                    CHECK(evaluate_cached(&board, side, ctx) == parent);
+                    CHECK(evaluate_cached(&child, side, ctx, 0) == nnue_evaluate(&child, side, 0));
+                    CHECK(evaluate_cached(&board, side, ctx, 1) == parent);
                 }
                 if (np) {
                     tactical[nt++] = *move;

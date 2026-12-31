@@ -556,7 +556,7 @@ py_network_fingerprint(PyObject *self, PyObject *args)
     return PyUnicode_FromString(text);
 }
 
-/* Test hook: the network term alone for a board from one side's view. */
+/* Test hook: the network score for a board from one side's view, with either side to move. */
 static PyObject *
 py_nnue_evaluate(PyObject *self, PyObject *args)
 {
@@ -564,11 +564,12 @@ py_nnue_evaluate(PyObject *self, PyObject *args)
     int black_score;
     int white_score;
     int player;
+    int own_move = 1;
     BoardState board;
 
     (void) self;
     init_tables();
-    if (!PyArg_ParseTuple(args, "y*iii", &cells_buffer, &black_score, &white_score, &player)) {
+    if (!PyArg_ParseTuple(args, "y*iii|p", &cells_buffer, &black_score, &white_score, &player, &own_move)) {
         return NULL;
     }
     if (cells_buffer.len != CELL_COUNT || !board_init(&board, (const uint8_t *) cells_buffer.buf, black_score, white_score)) {
@@ -581,7 +582,7 @@ py_nnue_evaluate(PyObject *self, PyObject *args)
         PyErr_SetString(PyExc_RuntimeError, "no network loaded");
         return NULL;
     }
-    return PyFloat_FromDouble(nnue_evaluate(&board, player));
+    return PyFloat_FromDouble(nnue_evaluate(&board, player, own_move));
 }
 
 /* Internal tuning hook: takes and returns the SearchParams fields in declaration order. */
@@ -615,7 +616,7 @@ py_set_search_params(PyObject *self, PyObject *args)
 static PyMethodDef module_methods[] = {
     {"_set_search_params", py_set_search_params, METH_VARARGS, "Internal hook to read or change search tuning."},
     {"_set_nnue", py_set_nnue, METH_VARARGS, "Internal hook to load or clear the evaluation network."},
-    {"_nnue_evaluate", py_nnue_evaluate, METH_VARARGS, "Internal hook to read the network term alone."},
+    {"_nnue_evaluate", py_nnue_evaluate, METH_VARARGS, "Internal hook to read the network score alone."},
     {"network_fingerprint", py_network_fingerprint, METH_VARARGS, "Identify the evaluation network used with these weights."},
     {"generate_legal_moves", py_generate_legal_moves, METH_VARARGS, "Generate legal moves from a compact board payload."},
     {"evaluate_weighted", py_evaluate_weighted, METH_VARARGS, "Evaluate a board using shared heuristic weights."},

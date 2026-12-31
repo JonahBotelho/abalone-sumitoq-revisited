@@ -22,8 +22,8 @@ def agent_weights(agent_id):
     return [agent.evaluator.weights[name] for name in FEATURE_ORDER]
 
 
-def reference(blob, board, player):
-    """Integer reference for the engine's network term, read straight from the blob."""
+def reference(blob, board, player, own_move=True):
+    """Integer reference for the engine's network score, read straight from the blob."""
     hidden = struct.unpack_from("<I", blob, 8)[0]
     scale = struct.unpack_from("<d", blob, 12)[0]
     offset = 20 + 8 * 9
@@ -32,8 +32,10 @@ def reference(blob, board, player):
     offset += 2 * count
     bias = struct.unpack_from(f"<{hidden}h", blob, offset)
     offset += 2 * hidden
-    output = struct.unpack_from(f"<{hidden}h", blob, offset)
-    output_bias = struct.unpack_from("<i", blob, offset + 2 * hidden)[0]
+    # The first output scores positions with the evaluating side to move, the second the reverse.
+    head = 0 if own_move else 1
+    output = struct.unpack_from(f"<{hidden}h", blob, offset + 2 * hidden * head)
+    output_bias = struct.unpack_from("<i", blob, offset + 4 * hidden + 4 * head)[0]
     acc = list(bias)
     for cell, pos in enumerate(ORDERED_VALID_POSITIONS):
         value = board.cells[pos]
@@ -43,7 +45,7 @@ def reference(blob, board, player):
         row = (side * 61 + cell) * hidden
         for unit in range(hidden):
             acc[unit] += inputs[row + unit]
-    total = output_bias + sum(min(max(a, 0), 127) * o for a, o in zip(acc, output))
+    total = output_bias + sum(min(max(a, 0), 127) ** 2 * o for a, o in zip(acc, output))
     return total * scale
 
 
@@ -86,12 +88,14 @@ class NetworkTests(unittest.TestCase):
     def test_engine_matches_the_integer_reference(self):
         blob = BLOB.read_bytes()
         for board, player in random_boards(30):
-            with self.subTest(cells=board.to_compact_token(), player=player):
-                cells = _encode_board_cells(board)
-                self.assertEqual(_native._nnue_evaluate(cells, board.score[BLACK], board.score[WHITE], player),
-                                 reference(blob, board, player))
+            cells = _encode_board_cells(board)
+            for own_move in (True, False):
+                with self.subTest(cells=board.to_compact_token(), player=player, own_move=own_move):
+                    self.assertEqual(
+                        _native._nnue_evaluate(cells, board.score[BLACK], board.score[WHITE], player, own_move),
+                        reference(blob, board, player, own_move))
 
-    def test_weighted_evaluation_adds_the_network_for_its_weights(self):
+    def test_weighted_evaluation_is_the_network_for_its_weights(self):
         weights = agent_weights("tournament-belgian-3")
         for board, player in random_boards(12):
             with self.subTest(cells=board.to_compact_token(), player=player):
@@ -99,9 +103,10 @@ class NetworkTests(unittest.TestCase):
                 _native._set_search_features(self.features & ~SEARCH_NNUE)
                 plain = native.evaluate_weighted(board, player, weights)
                 _native._set_search_features(self.features)
-                term = _native._nnue_evaluate(
+                network = _native._nnue_evaluate(
                     _encode_board_cells(board), board.score[BLACK], board.score[WHITE], player)
-                self.assertEqual(with_network, plain + term)
+                self.assertEqual(with_network, network)
+                self.assertNotEqual(with_network, plain)
 
     def test_clearing_the_network_restores_the_weighted_search(self):
         board = Board()

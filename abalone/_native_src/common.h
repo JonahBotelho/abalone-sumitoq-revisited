@@ -203,6 +203,7 @@ typedef struct {
     unsigned int features;
     int null_active;
     NativeMove killer_moves[64];
+    int quiescence_table_depth; /* shallower push searches skip the table */
     struct SharedTT *shared_tt; /* replaces tt and tt_seed when set */
     SearchParams params;
     const int8_t (*reductions)[LMR_MOVES];
@@ -241,12 +242,14 @@ int generate_legal_moves_native(const BoardState *board, int player, NativeMove 
 int generate_push_moves_native(const BoardState *board, int player, uint64_t *moves);
 int generate_search_moves_native(const BoardState *board, int player, uint64_t *moves);
 double evaluate_weighted_native(const BoardState *board, int player, const double *weights);
-double evaluate_cached(const BoardState *board, int player, SearchContext *ctx);
+/* own_move: whether the evaluating player is also the side to move. */
+double evaluate_cached(const BoardState *board, int player, SearchContext *ctx, int own_move);
 
-/* A small network over the cells from the evaluating side's view. Its integer output is
- * scaled into score units and added to the weighted evaluation, so native and Wasm agree.
- * Load or clear only between searches. */
-#define NNUE_HIDDEN 128
+/* A network over the cells from the evaluating side's view. Its scaled integer output replaces
+ * the weighted evaluation, so native and Wasm agree. The two sides to move share the hidden
+ * layer and use separate output weights. The kernels need a multiple of 256 units. Load or clear only
+ * between searches. */
+#define NNUE_HIDDEN 512
 #define NNUE_CLIP 127
 int nnue_load(const uint8_t *data, size_t size);
 void nnue_clear(void);
@@ -254,7 +257,7 @@ int nnue_load_default(void);
 int nnue_ready(void);
 int nnue_matches(const double *weights);
 uint64_t nnue_fingerprint(const double *weights);
-double nnue_evaluate(const BoardState *board, int player);
+double nnue_evaluate(const BoardState *board, int player, int own_move);
 int is_catalog_move_legal(const BoardState *board, int player, const NativeMove *move);
 void order_moves(
     const BoardState *board,
@@ -330,9 +333,11 @@ void set_native_root_threads_override(int count);
  * requested. Fixed-depth comparisons keep their original pruning settings. */
 #define SEARCH_DEEP_TIMED 2048U
 #define DEEP_TIMED_MIN_DEPTH 20
-/* Adds the loaded network's correction to the weighted evaluation, in searches whose weights
- * match the ones it was trained against. */
+/* Scores positions with the loaded network instead of the weighted evaluation, in searches
+ * whose weights match the ones stored with it. */
 #define SEARCH_NNUE 4096U
+/* Deep timed searches start from the table entries of the same player's earlier searches. */
+#define SEARCH_KEEP_TABLE 8192U
 /* Null move and LMR won about +190 Elo over the plain search at equal time. The frontier
  * pruning and log LMR set added about +70 more over 120 games and reaches about a ply deeper.
  * Lazy SMP beat root splitting by about +60 over 180 timed games at four and nine threads.
@@ -340,7 +345,7 @@ void set_native_root_threads_override(int count);
  * and scored +26 [-12, +65] over 240 games at nine threads. */
 #define SEARCH_DEFAULT_FEATURES \
     (SEARCH_NULL_MOVE | SEARCH_LMR | SEARCH_RFP | SEARCH_FUTILITY | SEARCH_LMP | SEARCH_LMR_LOG | \
-     SEARCH_LAZY_SMP | SEARCH_LAZY_SHARE | SEARCH_DEEP_TIMED | SEARCH_NNUE)
+     SEARCH_LAZY_SMP | SEARCH_LAZY_SHARE | SEARCH_DEEP_TIMED | SEARCH_NNUE | SEARCH_KEEP_TABLE)
 void set_search_features(unsigned int features);
 unsigned int get_search_features(void);
 

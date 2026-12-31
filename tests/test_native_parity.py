@@ -12,6 +12,7 @@ from abalone.game.board import BLACK, WHITE, Board, str_to_pos
 from abalone.ai.registry import get_agent
 from abalone.native import generate_legal_moves
 
+SEARCH_KEEP_TABLE = 8192
 
 EXPECTED_MOVES = {
     ("standard", BLACK): [
@@ -155,7 +156,9 @@ class NativeRegressionTests(unittest.TestCase):
             for move in moves:
                 child = board.copy()
                 child.apply_move(move, BLACK)
-                values[move.to_notation()] = native.evaluate_weighted(child, BLACK, weights)
+                # White is to move after this last move, which selects the network's second output.
+                values[move.to_notation()] = native.require_available()._nnue_evaluate(
+                    native._encode_board_cells(child), child.score[BLACK], child.score[WHITE], BLACK, False)
             avoid = None
             for budget in (0, 5000, 5000):
                 with self.subTest(layout=layout, budget=budget, avoid=avoid):
@@ -174,6 +177,37 @@ class NativeRegressionTests(unittest.TestCase):
                     self.assertEqual(result["score"], max(values.values()))
                     avoid = result["move"]
                     self.assertEqual(values.pop(avoid.to_notation()), result["score"])
+
+    def test_kept_table_saves_work_without_changing_the_answer(self):
+        engine = native.require_available()
+        features = engine._set_search_features(0)
+        engine._set_search_features(features)
+        self.addCleanup(engine._set_search_features, features)
+        agent = get_agent("tournament-belgian-3")
+        weights = [agent.evaluator.weights[name] for name in FEATURE_ORDER]
+        board = Board()
+        board.setup_layout("belgian_daisy")
+
+        def search(player):
+            result = native.search_weighted(
+                board, player, weights, depth=20, max_quiescence_depth=2,
+                time_budget_ms=60000, remaining_game_moves=4,
+                tie_break="lexicographic", avoid_move=None, root_candidate_limit=0,
+            )
+            self.assertEqual(result["completed_depth"], 20)
+            return (result["move"], result["score"]), result["nodes"]
+
+        with patch.dict(os.environ, {"ABALONE_NATIVE_ROOT_THREADS": "1"}):
+            engine._set_search_features(features & ~SEARCH_KEEP_TABLE)
+            fresh = {player: search(player) for player in (BLACK, WHITE)}
+            self.assertEqual(search(BLACK), fresh[BLACK])
+            engine._set_search_features(features)
+            search(BLACK)
+            # A search for the other side in between must neither use nor spoil Black's entries.
+            for player in (WHITE, BLACK):
+                answer, nodes = search(player)
+                self.assertEqual(answer, fresh[player][0])
+            self.assertLess(nodes, fresh[BLACK][1] // 4)
 
     def test_three_on_two_push_ejects_outer_marble(self):
         board = Board()

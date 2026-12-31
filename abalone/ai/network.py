@@ -1,7 +1,7 @@
 """The evaluation network compiled into the native engine.
 
-The engine adds the network's correction only to searches whose weights equal the nine weights
-it was trained against, so a fingerprint from the engine identifies the evaluation an agent uses.
+The engine scores positions with the network only in searches whose weights equal the nine weights
+stored with it, so a fingerprint from the engine identifies the evaluation an agent uses.
 The source blob lives in abalone/ai/networks/ and scripts/embed_network.py compiles it in.
 """
 
