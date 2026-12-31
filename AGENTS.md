@@ -27,7 +27,7 @@ Maintain playable Abalone in the terminal and browser, with a shared local minim
 2. Rebuild both Wasm bundles and re-export `agents.json` with `python scripts/build_wasm.py`.
 3. Run both parity suites with `python -m unittest tests.test_native_parity tests.test_wasm_parity -v`. Use an environment where both Wasm engines execute.
 
-**Evaluation network.** `network.h` compiles one small network into every build. The engine adds its integer output to the weighted evaluation only when a search's weights equal the nine weights stored in the blob, which are currently those of `tournament-belgian-3`. Changing those weights detaches the network until it is retrained. A new blob also needs a new opening book, because the book records the network fingerprint. See [docs/evaluation-network.md](docs/evaluation-network.md).
+**Evaluation network.** `network.h` compiles one small network into every build. The network replaces the weighted evaluation when a search's weights equal the nine weights stored in the blob, which are currently those of `tournament-belgian-3`. Changing those weights detaches the network until it is retrained. A new blob also needs a new opening book, because the book records the network fingerprint. See [docs/evaluation-network.md](docs/evaluation-network.md).
 
 **Hosting and threading.** The multi-threaded `abalone_engine.wasm` requires cross-origin isolation through `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`. Both `vercel.json` and `abalone/game/server.py` set these headers. `engine-worker.js` falls back to `abalone_engine_st.wasm` when `SharedArrayBuffer` is unavailable.
 
@@ -38,6 +38,7 @@ Preserve these constraints when working on the engine and hosting.
 - Keep the transposition table bounded by `ABALONE_TT_MAX_ENTRIES` to fit within the Wasm memory budget.
 - Keep threaded code behind the `ABALONE_SINGLE_THREADED` guard so the fallback builds without pthreads.
 - Reset per-search worker state across searches that share the persistent Emscripten pthread pool, including after a timeout.
+- Deep timed searches keep their transposition table between turns. Mix anything that changes how a position is scored or searched into the salt in `shared_tt_begin`, or old entries will be read as if they still applied.
 
 ## Source of Truth
 

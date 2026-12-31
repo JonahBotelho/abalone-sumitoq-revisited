@@ -77,7 +77,7 @@ python run.py postmortem --model tournament-belgian-3 --depth 25 --time-limit 5
 
 In the [game window](https://jonotopo.github.io/AbalonePostMortem/), set **You play** to **Black** or **White** for the local model. Choose the layout, opposing AI, its thinking time and the move limit. Click **New game** to start. The model ignores the board shown on page load and waits for the site's opening move when playing White. **Both sides** and **Neither** leave the local model idle.
 
-`--time-limit` is the local search budget in seconds per move (default 1). `--depth` accepts 1–25 plies and defaults to the model's preset. A matching opening can be played from the local book. Otherwise the model searches from its first turn and may finish at a lower depth when time runs out. The terminal prints each local move, completed depth and search time. Use `python run.py postmortem --help` to list model IDs.
+`--time-limit` is the local search budget in seconds per move (default 1). `--depth` accepts 1–30 plies and defaults to the model's preset. A matching opening can be played from the local book. Otherwise the model searches from its first turn and may finish at a lower depth when time runs out. The terminal prints each local move, completed depth and search time. Use `python run.py postmortem --help` to list model IDs.
 
 Click **New game** again to restart with the current page settings. Close the browser or press Ctrl+C to stop.
 
@@ -164,15 +164,15 @@ _build_preset(
 |------|---------|
 | `--mode` | `hvh`, `hva`, or `ava` |
 | `--human-side` | Human color in `hva` mode (`black` or `white`) |
-| `--depth` | Maximum search depth for both players (`1–25`). Omit to use each preset's `default_depth`. |
+| `--depth` | Maximum search depth for both players (`1–30`). Omit to use each preset's `default_depth`. |
 | `--layout` | Starting board (`standard`, `belgian_daisy` or `german_daisy`). |
 | `--move-time-s` | AI time limit per turn in whole seconds. The default is 30. Zero removes the limit. |
 | `--black-ai` / `--white-ai` | Preset ID for each AI-controlled side |
 
 ### Search Behavior
 
-- For a deep timed game, choose **Tournament: Belgian Daisy 3** on any layout, set the AI's depth to **25** and give it **5 seconds per turn**. The preset still defaults to depth 11. Give high caps a time limit because completing an untimed search can take much longer.
-- `tournament-belgian-3` adds a small learned network to its weighted evaluation in both the native and browser engines. At one second per move the first generation won 76 of 80 games against the same preset without the network, and each retrained generation beat the one before it (about +124 and +28 Elo). See [evaluation network](docs/evaluation-network.md).
+- For a deep timed game, choose **Tournament: Belgian Daisy 3** on any layout, set the AI's depth to **30** and give it **5 seconds per turn**. The preset still defaults to depth 11. Give high caps a time limit because completing an untimed search can take much longer.
+- `tournament-belgian-3` scores positions with a small learned network in both the native and browser engines. At one second per move the current version scored 205 wins, 126 draws and 71 losses against the release before it (+120 Elo). See [evaluation network](docs/evaluation-network.md).
 - Unseeded human games can use the local opening book for `tournament-belgian-3` at depth 11 or higher. The engine checks the exact position, settings and move legality. AI matches keep their random Black opening, seeded via `--seed` in benchmarks.
 - During timed human games in the browser, the AI can think during your turn. The setup dialog lets you switch this off. A correct prediction can save the next search. The move history shows the depth reached and identifies book and pondered moves.
 - Live turns use iterative deepening with selective alpha-beta search and bounded quiescence. The depth is a cap. The engine reports its last completed iteration and may return sooner if time runs out. See [engine performance](docs/engine-performance.md) for measurements and limitations.

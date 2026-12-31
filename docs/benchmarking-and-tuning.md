@@ -25,7 +25,7 @@ python run.py match \
 | `--black-ai` | Preset assigned to Black in game 1 of each round |
 | `--white-ai` | Preset assigned to White in game 1 of each round |
 | `--rounds` | Number of side-swapped rounds |
-| `--depth` | Maximum search depth for both players (`1–25`). Omit to use each preset's default depth. |
+| `--depth` | Maximum search depth for both players (`1–30`). Omit to use each preset's default depth. |
 | `--layout` | `standard`, `belgian_daisy`, or `german_daisy` |
 | `--move-time-s` | Per-turn time limit in seconds for both colors |
 | `--max-moves` | Move cap before draw/tiebreak |
@@ -171,6 +171,8 @@ Run two tests to separate computation speed from the evaluation and pruning chan
    ```bash
    python scripts/benchmark_native.py --engine . --workers 11 paired --baseline build/before --preset tournament-belgian-3 --positions tests/fixtures/search_positions.jsonl --max-moves 80 --depths 25 --budget-ms 5000 --pairs 2 --batches 1 --output build/timed.jsonl
    ```
+
+Deep timed searches keep their table between searches, so a position timed twice in one process continues from the first result. `paired` starts a new process for every pass. Do the same in your own timing scripts. Fixed-depth searches always start clean.
 
 Both tests call native search directly. This bypasses the opening book and random first move. Without `--positions`, the tool measures the three starts. Pass `--reply` to measure the response to a seeded opening instead.
 

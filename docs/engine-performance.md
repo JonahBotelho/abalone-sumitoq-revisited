@@ -2,6 +2,10 @@
 
 16 December 2026 · Standard, Belgian Daisy and German Daisy · Baseline `398f17a`
 
+## Update of 31 December 2026
+
+A larger [evaluation network](evaluation-network.md) and a table that is kept between turns made `tournament-belgian-3` both stronger and deeper. In 402 complete games at one second per move and one thread per side, it scored 205 wins, 126 draws and 71 losses against the previous version, or +120 Elo with a 95% interval from +98 to +144. The search changes alone gave `tournament-standard`, `kyle` and `jonah`, which have no network, between +72 and +88 Elo over 300 games each at 50 ms per move. On the 21 positions below with 19 helpers and five seconds, average finished depth rose from 21.7 to 23.8 and the deepest from 25 to 28. The older sections describe the first round of this work and were measured before the network existed. The [handoff note](../handoff/2026-12-31-deeper-engine.md) lists each change with its match and the ideas that did not help.
+
 ## Findings
 
 **The native engine reached depth 20 or higher in 21 of 21 sampled positions with a five-second search budget.** The original reached it in zero. Median completed depth rose from 17 to 24, and mean elapsed time changed from 4.07 to 4.03 seconds. Five positions reached depth 25. All these measurements used live search with the opening book disabled.
@@ -89,7 +93,7 @@ python run.py cli --mode hva --human-side black --white-ai tournament-belgian-3 
 
 The other layout names are `standard` and `german_daisy`. For local analysis in the Post Mortem adapter, use `python run.py postmortem --model tournament-belgian-3 --depth 25 --time-limit 5`. In the browser, choose **Human vs AI**, select **Tournament: Belgian Daisy 3**, set the AI depth to **25** and its time per turn to **5** seconds.
 
-The preset default stays at 11. A depth of 25 with a clock is an upper bound on live search. Removing the clock can make a high depth impractical. The browser and CLI show the depth the engine actually completed. They reserve 100 ms of the per-turn limit for applying the move and subtract any elapsed turn time. The direct benchmarks give the entire stated budget to search.
+The preset default stays at 11, and the highest depth you can ask for is 30. A depth of 25 with a clock is an upper bound on live search. Removing the clock can make a high depth impractical. The browser and CLI show the depth the engine actually completed. They reserve 100 ms of the per-turn limit for applying the move and subtract any elapsed turn time. The direct benchmarks give the entire stated budget to search.
 
 ## What changed
 
@@ -100,10 +104,13 @@ The Python extension and both Wasm builds use the same C implementation.
 - Evaluation caches each color's contacts and connected groups separately. A quiet move leaves the opposing formation intact, so the engine can reuse it.
 - Timed searches with a requested depth of 20 or greater use a more selective search. A root challenger first needs to beat the current best score in a narrow window. A lower bound triggers a wider search. Late moves can receive less depth, with a full-depth retry when they improve the bound. Captures receive no late-move reduction. Push quiescence remains at nine plies for this model.
 - Parallel searches share completed iterations. A helper that finishes just before the deadline can supply the final result. Searches near the game limit keep the remaining move count in the position key. When an earlier move is excluded to prevent repetition, the engine keeps that turn's score separate from unrestricted visits to the same position.
-- Deep timed searches on one thread use a 6 MiB table with four entries per bucket. This avoids resizing and rehashing mid-search. Fixed-depth work keeps its original table. If the 6 MiB allocation fails, the engine can still start with a small table.
+- Deep timed searches on one thread use one table with four entries per bucket. This avoids resizing and rehashing mid-search. Fixed-depth work keeps its original table. If the allocation fails, the engine can still start with a small table. The table began at 6 MiB and is now 24 MiB native and 12 MiB in the browser, because it keeps its entries between turns.
+- Deep timed searches keep their table between turns, for one thread and for many. Two plies later much of the tree has already been searched. Every key is mixed with the root player, weights, network and search settings, so a search only finds entries that it would have scored the same way. Older entries are replaced first. The main thread also starts from half of its previous move history.
+- When the clock runs out during an iteration, a later move that already beat the previous choice at the new depth is played.
+- Only the first ply of the push search uses the table in deep timed searches. Later push replies rarely repeat and pushed out more useful entries.
 - The Python adapter reuses immutable move objects and calls the same immediate-win check as the browser. On 700 endgame comparisons, moves, values and candidate lists matched the previous Python implementation. Median time for the 118 immediate wins fell from 0.50 to 0.03 ms. Generating and decoding 65,574 legal moves across 960 boards took 19 ms with a warm cache, down from 370 ms.
 
-In the three-second single-thread comparison, switching to the 6 MiB table raised median depth from 18 to 20. In 96 color-swapped games at 220 ms per turn the smaller table scored 35 wins, 34 draws and 27 losses against the growing table. A 12 MiB alternative scored 30 wins, 31 draws and 35 losses in its own 96 games.
+In the original three-second single-thread comparison, before the table was kept between turns, switching to 6 MiB raised median depth from 18 to 20. In 96 color-swapped games at 220 ms per turn the smaller table scored 35 wins, 34 draws and 27 losses against the growing table. A 12 MiB alternative scored 30 wins, 31 draws and 35 losses in its own 96 games.
 
 Three profile-guided Windows builds were also tested. The better variants gained roughly 1–2% at fixed depth with four workers. The slowest lost about 19%. The project retains the standard compiler settings.
 
@@ -164,13 +171,13 @@ This is an offline experiment that can take several hours. The script saves each
 
 ## Opening book
 
-The published book contains 179 positions searched to depth 25 with the [evaluation network](evaluation-network.md). These cover the first move as Black and a response as White to each of the 176 legal Black openings across all layouts. Offline generation on a Core i7-13650HX laptop took about 52 minutes at below-normal priority, with a four-minute budget per position, and searched 101 billion nodes. All 179 completed the requested depth. The first book, searched without the network, took 31 minutes and 78.6 billion nodes.
+The published book contains 179 positions searched to depth 25 with the [evaluation network](evaluation-network.md). These cover the first move as Black and a response as White to each of the 176 legal Black openings across all layouts. Offline generation on a Core i7-13650HX laptop took about 25 minutes, with a four-minute budget per position, and searched 54 billion nodes. All 179 completed the requested depth. The previous book took 52 minutes and 101 billion nodes to reach the same depth on that laptop.
 
 | Layout | Black's book move | Possible first moves covered as White | Offline time for Black's first move |
 | --- | --- | ---: | ---: |
-| Standard | `3:a5d5` | 44 | 14.87 s |
-| Belgian Daisy | `3:a1d4` | 52 | 8.26 s |
-| German Daisy | `2:g7e7` | 80 | 23.20 s |
+| Standard | `3:a2d5` | 44 | 18.27 s |
+| Belgian Daisy | `3:i9f6` | 52 | 13.96 s |
+| German Daisy | `2:g7e7` | 80 | 5.00 s |
 
 The book stores the exact side to move, scores and board. A lookup checks the agent, weights, network fingerprint, tie break, quiescence settings, requested depth and legality. An approaching game limit, a repeated move to avoid, a seeded opening or an analysis request for root alternatives skips the book. The human-play clients use it automatically for compatible searches. AI matches and direct engine timing bypass it.
 
