@@ -1,6 +1,7 @@
 export const BLACK = 1;
 export const WHITE = 2;
 export const EMPTY = 0;
+export const MAX_SEARCH_DEPTH = 30;
 export const ROWS = 'abcdefghi';
 export const DIRECTIONS = [[0, 1], [0, -1], [1, 0], [-1, 0], [1, 1], [-1, -1]];
 export const DIRECTION_NAMES = ['E', 'W', 'NW', 'SE', 'NE', 'SW'];
@@ -131,8 +132,8 @@ function mergeConfig(config, payload, agents) {
             case 'ai_depth': {
                 const useDefault = value === null || ['', 'default', 'preset', 'agent'].includes(normalized);
                 const depth = useDefault ? null : integerValue(value, key);
-                if (depth !== null && (depth < 1 || depth > 25)) {
-                    throw new Error('ai_depth must be between 1 and 25.');
+                if (depth !== null && (depth < 1 || depth > MAX_SEARCH_DEPTH)) {
+                    throw new Error(`ai_depth must be between 1 and ${MAX_SEARCH_DEPTH}.`);
                 }
                 next[key] = depth;
                 break;
@@ -678,7 +679,7 @@ export class BrowserGameSession {
             settings.tie_break === agent.tie_break && settings.max_quiescence_depth === agent.max_quiescence_depth &&
             Array.isArray(settings.weights) && settings.weights.length === agent.weights.length &&
             settings.weights.every((value, i) => value === agent.weights[i]) &&
-            Number.isInteger(settings.depth) && settings.depth >= Math.max(depth, 22) && settings.depth <= 25 &&
+            Number.isInteger(settings.depth) && settings.depth >= Math.max(depth, 22) && settings.depth <= MAX_SEARCH_DEPTH &&
             (remaining === null || remaining > settings.depth + agent.max_quiescence_depth);
     }
 

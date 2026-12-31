@@ -6,6 +6,7 @@ import math
 from pathlib import Path
 
 from ..game.board import BLACK, WHITE, ORDERED_VALID_POSITIONS, Board, Move
+from ..game.config import MAX_SEARCH_DEPTH
 from ..native import generate_legal_moves
 from .heuristics import FEATURE_ORDER
 from .network import network_fingerprint
@@ -72,7 +73,7 @@ def lookup_opening(
     if not isinstance(settings, dict) or settings.get("agent_id") != agent.id:
         return None
     depth = settings.get("depth")
-    if (type(depth) is not int or not max(22, config.depth) <= depth <= 25
+    if (type(depth) is not int or not max(22, config.depth) <= depth <= MAX_SEARCH_DEPTH
             or config.tie_break != agent.tie_break or config.max_quiescence_depth != agent.max_quiescence_depth
             or not getattr(agent.evaluator, "weights", None) or settings != book_settings(agent, depth)):
         return None

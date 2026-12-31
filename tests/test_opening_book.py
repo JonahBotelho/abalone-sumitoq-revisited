@@ -95,7 +95,7 @@ class OpeningBookTests(unittest.TestCase):
 
     def test_book_is_limited_to_compatible_searches(self):
         for overrides in [
-            dict(depth=self.agent.default_depth - 1), dict(depth=26),
+            dict(depth=self.agent.default_depth - 1), dict(depth=self.config.depth + 1),
             dict(opening_seed=0), dict(root_candidate_limit=2), dict(analysis_evaluator_id="other"),
             dict(avoid_move=generate_legal_moves(self.board, BLACK)[0]),
             dict(remaining_game_moves=34), dict(max_quiescence_depth=2), dict(tie_break="first"),

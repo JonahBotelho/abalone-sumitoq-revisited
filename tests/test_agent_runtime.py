@@ -854,7 +854,7 @@ class AgentRuntimeTests(unittest.TestCase):
         self.assertEqual(progress.update.call_args_list[1].args, (2, second_game))
 
     def test_match_rejects_out_of_range_depth(self):
-        for depth in ("0", "26"):
+        for depth in ("0", "31"):
             with self.subTest(depth=depth), contextlib.redirect_stderr(io.StringIO()):
                 with self.assertRaises(SystemExit) as error:
                     match_main(["--black-ai", "default", "--white-ai", "kyle", "--depth", depth])

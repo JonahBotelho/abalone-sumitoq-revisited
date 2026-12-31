@@ -18,7 +18,7 @@ from abalone.ai.openings import BOOK_PATH, book_settings, position_key, read_ent
 from abalone.ai.registry import get_agent
 from abalone.ai.types import AgentConfig
 from abalone.game.board import BLACK, WHITE, Board
-from abalone.game.config import VALID_LAYOUTS
+from abalone.game.config import MAX_SEARCH_DEPTH, VALID_LAYOUTS
 from abalone.native import generate_legal_moves, preflight_or_exit
 
 AGENT_ID = "tournament-belgian-3"
@@ -94,7 +94,7 @@ def write_book(path: Path, book: dict):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--depth", type=int, choices=range(22, 26), default=25)
+    parser.add_argument("--depth", type=int, choices=range(22, MAX_SEARCH_DEPTH + 1), default=25)
     parser.add_argument("--budget-ms", type=int, default=60000, help="Time limit per position")
     parser.add_argument("--jobs", type=int, default=1, help="Concurrent positions sharing available CPU threads")
     coverage = parser.add_mutually_exclusive_group()

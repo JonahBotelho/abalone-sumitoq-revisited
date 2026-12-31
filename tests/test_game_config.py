@@ -14,8 +14,8 @@ class GameConfigTests(unittest.TestCase):
     def test_global_depth_supports_deep_searches(self):
         for depth in (1, 11, 20, 25):
             self.assertEqual(merge_config(GameConfig(), {"ai_depth": depth}).ai_depth, depth)
-        for depth in (0, 26):
-            with self.assertRaisesRegex(ValueError, "between 1 and 25"):
+        for depth in (0, 31):
+            with self.assertRaisesRegex(ValueError, "between 1 and 30"):
                 merge_config(GameConfig(), {"ai_depth": depth})
 
     def test_cli_and_duel_support_the_same_timed_depth_cap(self):
