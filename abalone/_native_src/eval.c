@@ -218,8 +218,9 @@ evaluate_cached(const BoardState *board, int player, SearchContext *ctx, int own
         ctx->eval_cache = (EvalCache *) calloc(1, sizeof(EvalCache));
     }
     if (ctx->features & SEARCH_NNUE) {
-        return ctx->eval_cache == NULL ? nnue_evaluate(board, player, own_move)
+        double value = ctx->eval_cache == NULL ? nnue_evaluate(board, player, own_move)
             : nnue_update(ctx->eval_cache->network, board->bits[player], board->bits[opponent], own_move);
+        return ctx->score_step > 0.0 ? floor(value / ctx->score_step + 0.5) * ctx->score_step : value;
     }
     if (key != 0 && ctx->eval_cache != NULL) {
         entry = &ctx->eval_cache->scores[(key ^ (key >> 32)) & (SCORE_CACHE_SIZE - 1)];

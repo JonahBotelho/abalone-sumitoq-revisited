@@ -31,7 +31,12 @@ get_search_features(void)
     return g_search_features;
 }
 
-#ifndef ABALONE_SINGLE_THREADED
+#ifdef ABALONE_SINGLE_THREADED
+/* A search on one thread has no team, so the compiler drops everything that depends on it. */
+#define TEAM(ctx) ((struct LazyShare *) NULL)
+typedef int RootMutex;
+#else
+#define TEAM(ctx) ((ctx)->share)
 #ifdef _WIN32
 #include <process.h>
 #include <windows.h>
@@ -49,7 +54,22 @@ typedef pthread_t RootWorkerHandle;
 typedef pthread_mutex_t RootMutex;
 typedef pthread_cond_t RootCondition;
 #endif
+#endif
 
+/* Progress of the threads that search one root. Finished depths are handed to the main thread
+ * so it never repeats one a helper already proved; jump interrupts it when that happens. */
+typedef struct LazyShare {
+    RootMutex *mutex;
+    volatile int32_t jump;
+    int main_depth;
+    volatile int32_t best_depth;
+    uint16_t best_move_id;
+    double best_score;
+    double scores[2];           /* last finished score of each depth parity */
+    int score_depth[2];
+} LazyShare;
+
+#ifndef ABALONE_SINGLE_THREADED
 typedef struct RootSearchThreadPool RootSearchThreadPool;
 
 typedef struct {
@@ -58,17 +78,6 @@ typedef struct {
     SearchContext ctx;
     int started;
 } RootSearchWorker;
-
-/* Finished helper depths, handed to the main thread so it never repeats a depth a helper
- * already proved. jump interrupts the main thread when a helper reaches its depth. */
-typedef struct LazyShare {
-    RootMutex *mutex;
-    volatile int32_t jump;
-    int main_depth;
-    int best_depth;
-    uint16_t best_move_id;
-    double best_score;
-} LazyShare;
 
 struct RootSearchThreadPool {
     RootMutex mutex;
@@ -563,6 +572,38 @@ tt_key_for_root(const BoardState *board, int player, int remaining, int restrict
 }
 
 struct LazyShare;
+
+/* Deep timed searches go two plies at a time from here. Odd and even depths see different last
+ * movers, so the depth two back is the better guide and the one between is mostly extra work:
+ * leaving it out reached depth 20 with a third fewer nodes and played equally well. */
+#define TWO_PLY_FROM 8
+
+static int
+next_depth(const SearchContext *ctx, int depth, int requested_depth)
+{
+    return (ctx->features & SEARCH_DEEP_TIMED) && depth >= TWO_PLY_FROM && depth + 2 <= requested_depth ?
+        depth + 2 : depth + 1;
+}
+
+/* Moves being searched right now, one tag per slot. A thread puts off a move another one has
+ * claimed. A lost or stale tag only costs time: put-off moves are still searched at the end. */
+#define CLAIM_SLOTS (1U << 16)
+#define CLAIM_MIN_DEPTH 4
+static volatile uint64_t g_claims[CLAIM_SLOTS];
+
+static uint64_t
+claim_tag(uint64_t key, int depth)
+{
+    return mix_hash64(key + (uint64_t) depth * 0x9e3779b97f4a7c15ULL) | 1ULL;
+}
+
+static void
+release_claim(uint64_t claim)
+{
+    if (claim != 0) {
+        g_claims[claim >> 48] = 0;
+    }
+}
 
 /* Claims or releases state that outlives one search. Returns whether it was already taken. */
 static int
@@ -1251,6 +1292,42 @@ quiescence_native(
     return 0;
 }
 
+#define SETTLED 2       /* another thread finished the node at ctx->settled_ply */
+#define DEPTH_SETTLED 3 /* another thread finished the whole iteration */
+#define SETTLED_POLL 256U
+
+/* Threads split the tree, so one can still be working below a node that another has finished.
+ * Look from the root down for the first such node: its result makes everything below it moot. */
+static int
+find_settled_node(SearchContext *ctx, int ply)
+{
+    int above;
+    const LazyShare *team = TEAM(ctx);
+    if (team->best_depth >= ctx->root_depth) {
+        return DEPTH_SETTLED;
+    }
+    for (above = 1; above <= ply && above < PATH_PLIES; ++above) {
+        const PathNode *node = &ctx->path[above];
+        const TTEntry *entry = ctx_tt_lookup(ctx, node->key);
+        if (entry != NULL && entry->depth >= node->depth && (entry->flag == EXACT ||
+                (entry->flag == LOWERBOUND && entry->value >= node->beta) ||
+                (entry->flag == UPPERBOUND && entry->value <= node->alpha))) {
+            ctx->settled_ply = above;
+            ctx->settled_value = entry->value;
+            ctx->settled_flag = entry->flag;
+            return SETTLED;
+        }
+    }
+    return 0;
+}
+
+/* Probcut, in deep timed searches: a search PROBCUT_PLIES shallower that clears the bound by a
+ * margin settles the node. The even gap keeps the parity, and depths 4 and 8 already agree
+ * within 0.11 marbles (one standard deviation). */
+#define PROBCUT_MIN_DEPTH 8
+#define PROBCUT_PLIES 6
+#define PROBCUT_MARGIN 0.15
+
 /* Recursively searches the game tree with alpha-beta pruning and TT support. */
 /* Frontier margins are fractions of the marble weight per ply, so they follow each preset's
  * eval scale. A quiet move rarely swings the positional terms by more than a quarter marble. */
@@ -1327,7 +1404,18 @@ minimax_native(
     double static_eval = NAN;
     double futility_value = NAN;
     int lmp_limit = MAX_MOVES + 1;
+    int ply = ctx->next_ply;
+    int status;
+    int claims = TEAM(ctx) != NULL && depth >= CLAIM_MIN_DEPTH;
+    uint16_t deferred[MAX_MOVES];
+    uint8_t deferred_rank[MAX_MOVES];
+    int deferred_count = 0;
+    int after_null = ctx->null_active;
 
+    /* Deep searches only forbid two passes in a row; others allow one pass per line. */
+    if (ctx->features & SEARCH_DEEP_TIMED) {
+        ctx->null_active = 0;
+    }
     if (search_should_stop(ctx)) {
         return 1;
     }
@@ -1406,6 +1494,9 @@ minimax_native(
             !move_has_value(tt_move)) {
         --depth;
     }
+    if (claims && ply < PATH_PLIES) {
+        ctx->path[ply] = (PathNode) {key, initial_alpha, initial_beta, depth};
+    }
 
     /* Shallow nodes away from the move limit may trust the static eval with a margin. */
     frontier = ctx->fast_pruning && (remaining_game_moves < 0 || remaining_game_moves > depth);
@@ -1431,7 +1522,7 @@ minimax_native(
 
     /* Null move: if passing still clears the bound, a real move will too. Skipped inside
      * another null search and near the move limit, where a pass changes the outcome. */
-    if ((ctx->features & SEARCH_NULL_MOVE) && ctx->fast_pruning && !ctx->null_active && depth >= 3 &&
+    if ((ctx->features & SEARCH_NULL_MOVE) && ctx->fast_pruning && !after_null && depth >= 3 &&
             (remaining_game_moves < 0 || remaining_game_moves > depth) &&
             (maximizing ? isfinite(beta) : isfinite(alpha))) {
         if (isnan(static_eval)) {
@@ -1441,8 +1532,8 @@ minimax_native(
             int null_depth = depth - 1 - (ctx->params.null_divisor > 0 ?
                 ctx->params.null_base + depth / ctx->params.null_divisor : (depth >= 6 ? 3 : 2));
             double null_value = 0.0;
-            int status;
             ctx->null_active = 1;
+            ctx->next_ply = ply + 1;
             status = minimax_native(board, opponent, root_player, null_depth > 0 ? null_depth : 0,
                 next_remaining_game_moves(remaining_game_moves), max_quiescence_depth,
                 maximizing ? nextafter(beta, -INFINITY) : alpha,
@@ -1450,12 +1541,52 @@ minimax_native(
                 ctx, nodes, &null_value, NULL);
             ctx->null_active = 0;
             if (status != 0) {
-                return status;
+                goto unwind;
             }
             if (maximizing ? null_value >= beta : null_value <= alpha) {
                 /* Fail hard: a won line found after a pass proves nothing about mate distance. */
                 return fail_hard(ctx, key, depth, maximizing, alpha, beta, initial_alpha, initial_beta,
                                  out_value, out_flag);
+            }
+        }
+    }
+
+    if ((ctx->features & SEARCH_DEEP_TIMED) && !ctx->probcut_active && depth >= PROBCUT_MIN_DEPTH &&
+            (remaining_game_moves < 0 || remaining_game_moves > depth) &&
+            isfinite(alpha) && isfinite(beta) && nextafter(alpha, INFINITY) >= beta) {
+        double margin = PROBCUT_MARGIN * fabs(ctx->weights[0]);
+        double value = 0.0;
+        double low;
+        double high;
+        int above;
+        if (isnan(static_eval)) {
+            static_eval = evaluate_cached(board, root_player, ctx, to_move == root_player);
+        }
+        /* Test the side of the window the static eval points to. */
+        above = static_eval >= beta;
+        low = above ? nextafter(beta + margin, -INFINITY) : alpha - margin;
+        high = above ? beta + margin : nextafter(alpha - margin, INFINITY);
+        ctx->probcut_active = 1;
+        ctx->null_active = after_null;
+        ctx->next_ply = ply;
+        status = minimax_native(board, to_move, root_player, depth - PROBCUT_PLIES, remaining_game_moves,
+            max_quiescence_depth, low, high, ctx, nodes, &value, NULL);
+        ctx->probcut_active = 0;
+        ctx->null_active = 0;
+        if (status != 0) {
+            goto unwind;
+        }
+        if (above ? value >= high : value <= low) {
+            return fail_hard(ctx, key, depth, above, alpha, beta, initial_alpha, initial_beta,
+                             out_value, out_flag);
+        }
+        if (claims && ply < PATH_PLIES) {
+            ctx->path[ply] = (PathNode) {key, initial_alpha, initial_beta, depth};
+        }
+        if (!move_has_value(tt_move)) {
+            entry = ctx_tt_lookup(ctx, key);
+            if (entry != NULL) {
+                tt_move = &g_move_catalog[entry->move_id].move;
             }
         }
     }
@@ -1478,17 +1609,21 @@ minimax_native(
 
     /* Search a validated hint before paying for full generation and ranking. */
     legal_count = 1;
-    for (move_index = preferred != NULL ? -1 : 0; move_index < legal_count; ++move_index) {
+    for (move_index = preferred != NULL ? -1 : 0; move_index < legal_count + deferred_count; ++move_index) {
         const NativeMove *move;
+        int rank;
+        uint64_t claim = 0;
         BoardState child = *board;
         double child_value;
         int child_remaining_game_moves = next_remaining_game_moves(remaining_game_moves);
         double probe_alpha;
         double probe_beta;
-        int status;
 
         if (search_should_stop(ctx)) {
             return 1;
+        }
+        if (claims && ctx->settled_polls++ % SETTLED_POLL == 0 && (status = find_settled_node(ctx, ply)) != 0) {
+            goto unwind;
         }
         if (searched_count > 0 && beta <= alpha) {
             break;
@@ -1508,12 +1643,19 @@ minimax_native(
             move_order_init(order, board, to_move, legal_count, tt_move,
                             killer != NULL ? killer : tt_move, ctx->fast_pruning ? ctx->history[to_move] : NULL);
         }
-        move = move_index < 0 ? preferred : move_order_next(order);
-        if (move_index >= 0 && preferred != NULL && move->id == preferred->id) {
-            continue;
+        if (move_index > 0 && move_index >= legal_count) {
+            /* Moves other threads were busy with. They are usually in the table by now. */
+            move = &g_move_catalog[deferred[move_index - legal_count]].move;
+            rank = deferred_rank[move_index - legal_count];
+        } else {
+            move = move_index < 0 ? preferred : move_order_next(order);
+            if (move_index >= 0 && preferred != NULL && move->id == preferred->id) {
+                continue;
+            }
+            rank = searched_count + deferred_count;
         }
         pushes = (g_move_catalog[move->id].destinations & board->bits[opponent]) != 0;
-        quiet = !pushes && move_index >= 0 && (killer == NULL || move->id != killer->id);
+        quiet = !pushes && move_index >= 0 && move_index < legal_count && (killer == NULL || move->id != killer->id);
         if (quiet && searched_count > 0) {
             /* ranked_key places every push and both priority moves before this
              * quiet tail. Neither cutoff condition changes when we skip a move. */
@@ -1521,14 +1663,29 @@ minimax_native(
                 if (maximizing ? futility_value > best_value : futility_value < best_value) {
                     best_value = futility_value;
                 }
-                break;
+                move_index = legal_count - 1;
+                continue;
             }
-            if (searched_count >= lmp_limit) {
-                break;
+            if (rank >= lmp_limit) {
+                move_index = legal_count - 1;
+                continue;
             }
         }
 
         apply_move_native(&child, move, to_move);
+        if (claims && searched_count > 0) {
+            claim = claim_tag(child.zhash, depth);
+            if (g_claims[claim >> 48] != claim) {
+                g_claims[claim >> 48] = claim;
+            } else if (move_index < legal_count) {
+                deferred[deferred_count] = move->id;
+                deferred_rank[deferred_count++] = (uint8_t) (rank < 255 ? rank : 255);
+                continue;
+            } else {
+                claim = 0;
+            }
+        }
+        ctx->next_ply = ply + 1;
         ctx_tt_prefetch(ctx, &child, opponent, depth == 1 ? TT_MODE_QUIESCENCE : TT_MODE_FULL,
                         child_remaining_game_moves);
         probe_alpha = alpha;
@@ -1548,17 +1705,17 @@ minimax_native(
         }
         reduction = 0;
         if ((ctx->features & SEARCH_LMR) && ctx->fast_pruning && depth >= 3 &&
-                searched_count >= ctx->params.lmr_min_moves &&
-                (!(ctx->features & SEARCH_DEEP_TIMED) || depth > 6 || searched_count >= 3) &&
+                rank >= ctx->params.lmr_min_moves &&
+                (!(ctx->features & SEARCH_DEEP_TIMED) || depth > 6 || rank >= 3) &&
                 !is_terminal_position(&child)) {
             /* An ejection always gets full depth. A later non-ejecting push
              * may take a smaller reduction, with the same full-depth retry. */
             int reduce_push = (ctx->features & SEARCH_DEEP_TIMED) && depth >= 4 &&
-                searched_count >= 3 && child.scores[to_move] == board->scores[to_move];
+                rank >= 3 && child.scores[to_move] == board->scores[to_move];
             if ((!pushes || reduce_push) && (killer == NULL || move->id != killer->id)) {
                 if (ctx->features & SEARCH_LMR_LOG) {
                     reduction = ctx->reductions[depth < LMR_DEPTHS ? depth : LMR_DEPTHS - 1]
-                                               [searched_count < LMR_MOVES ? searched_count : LMR_MOVES - 1];
+                                               [rank < LMR_MOVES ? rank : LMR_MOVES - 1];
                     if (ctx->params.lmr_null_window > 0 && nextafter(alpha, INFINITY) >= beta) {
                         /* Retain the original short-range tactical coverage. */
                         reduction += ((ctx->features & SEARCH_DEEP_TIMED) && depth <= 6)
@@ -1576,7 +1733,7 @@ minimax_native(
                         reduction = depth - 2;
                     }
                 } else {
-                    reduction = searched_count >= 8 && depth >= 4 ? 2 : 1;
+                    reduction = rank >= 8 && depth >= 4 ? 2 : 1;
                 }
             }
         }
@@ -1586,6 +1743,7 @@ minimax_native(
             status = minimax_native(&child, opponent, root_player, depth - 1 - reduction,
                 child_remaining_game_moves, max_quiescence_depth, probe_alpha, probe_beta, ctx, nodes,
                 &child_value, NULL);
+            ctx->next_ply = ply + 1;
             if (status == 0 && (maximizing ? child_value > alpha : child_value < beta)) {
                 reduction = 0;
             }
@@ -1593,7 +1751,8 @@ minimax_native(
         if (status == 0 && reduction > 0) {
             /* The reduced probe stands. */
         } else if (status != 0) {
-            return status;
+            release_claim(claim);
+            goto unwind;
         } else if (ctx->fast_pruning && depth == 1 && child_remaining_game_moves != 0 &&
                 max_quiescence_depth > 0 && !is_terminal_position(&child)) {
             status = quiescence_native(&child, opponent, root_player, max_quiescence_depth,
@@ -1604,16 +1763,15 @@ minimax_native(
                 max_quiescence_depth, probe_alpha, probe_beta, ctx, nodes,
                 &child_value, NULL);
         }
-        if (status != 0) {
-            return status;
-        }
-        if ((probe_alpha != alpha || probe_beta != beta) && child_value > alpha && child_value < beta) {
+        if (status == 0 && (probe_alpha != alpha || probe_beta != beta) && child_value > alpha && child_value < beta) {
+            ctx->next_ply = ply + 1;
             status = minimax_native(&child, opponent, root_player, depth - 1, child_remaining_game_moves,
                 max_quiescence_depth, alpha, beta, ctx, nodes,
                 &child_value, NULL);
-            if (status != 0) {
-                return status;
-            }
+        }
+        release_claim(claim);
+        if (status != 0) {
+            goto unwind;
         }
 
         if ((maximizing ? child_value > best_value : child_value < best_value) ||
@@ -1660,6 +1818,16 @@ minimax_native(
         *out_flag = flag;
     }
     return 0;
+
+unwind:
+    if (status == SETTLED && ctx->settled_ply == ply) {
+        *out_value = ctx->settled_value;
+        if (out_flag != NULL) {
+            *out_flag = ctx->settled_flag;
+        }
+        return 0;
+    }
+    return status;
 }
 
 /* Initializes per-search context state from immutable search inputs. */
@@ -1689,6 +1857,9 @@ init_search_context(
         ctx->params = g_deep_params;
         ctx->reductions = g_deep_lmr_reductions;
         ctx->quiescence_table_depth = max_quiescence_depth;
+        if (ctx->features & SEARCH_NNUE) {
+            ctx->score_step = fabs(weights[0]) / DEEP_SCORE_STEPS;
+        }
     } else {
         ctx->params = g_search_params;
         ctx->reductions = g_lmr_reductions;
@@ -1747,6 +1918,7 @@ evaluate_root_move(
 
     apply_move_native(&child, move, player);
     *nodes += 1;
+    ctx->next_ply = 1;
     status = minimax_native(
         &child,
         opponent,
@@ -1905,8 +2077,28 @@ aspiration_spread(const double *weights)
     return fabs(weights[1]) + fabs(weights[2]) + fabs(weights[4]) + 1.0;
 }
 
-/* Helpers search different depths of the whole root. They share the table
- * and can publish a fully completed iteration to the coordinator. */
+static void
+share_finished_depth(LazyShare *share, int depth, double score, uint16_t move_id)
+{
+    root_mutex_lock(share->mutex);
+    if (depth > share->score_depth[depth & 1]) {
+        share->score_depth[depth & 1] = depth;
+        share->scores[depth & 1] = score;
+    }
+    if (depth > share->best_depth) {
+        share->best_depth = depth;
+        share->best_move_id = move_id;
+        share->best_score = score;
+        if (depth >= share->main_depth) {
+            set_search_signal(&share->jump, 1);
+        }
+    }
+    root_mutex_unlock(share->mutex);
+}
+
+/* Helpers search the whole root and share the table with the main thread. In deep timed searches
+ * all threads work on the same depth and split its moves between them; otherwise they spread
+ * over different depths. Either way they can hand a finished depth to the main thread. */
 static void
 lazy_helper_search(RootSearchThreadPool *pool, int helper_index, SearchContext *ctx)
 {
@@ -1921,7 +2113,8 @@ lazy_helper_search(RootSearchThreadPool *pool, int helper_index, SearchContext *
         return;
     }
     root.ordered_root = ordered;
-    for (depth = pool->lazy_share_on ? 1 : 1 + (helper_index & 1); depth <= pool->requested_depth; ++depth) {
+    for (depth = pool->lazy_share_on ? 1 : 1 + (helper_index & 1); depth <= pool->requested_depth;
+            depth = next_depth(ctx, depth, pool->requested_depth)) {
         const TTEntry *entry;
         NativeMove hint;
         int best_index = -1;
@@ -1940,9 +2133,12 @@ lazy_helper_search(RootSearchThreadPool *pool, int helper_index, SearchContext *
             int best_depth;
             root_mutex_lock(&pool->mutex);
             best_depth = pool->lazy_share.best_depth;
+            if (ctx->share != NULL && pool->lazy_share.score_depth[depth & 1] > 0) {
+                parity_scores[depth & 1] = pool->lazy_share.scores[depth & 1];
+            }
             root_mutex_unlock(&pool->mutex);
             if (depth <= best_depth ||
-                    (slot > 0 && ((depth + SKIP_PHASE[slot]) / SKIP_SIZE[slot]) % 2 != 0)) {
+                    (ctx->share == NULL && slot > 0 && ((depth + SKIP_PHASE[slot]) / SKIP_SIZE[slot]) % 2 != 0)) {
                 continue;
             }
         }
@@ -1955,21 +2151,12 @@ lazy_helper_search(RootSearchThreadPool *pool, int helper_index, SearchContext *
         if (status == 1) {
             break;
         }
+        /* Anything else but success means the depth is settled or lost; go on to the next. */
         if (status == 0) {
             parity_scores[depth & 1] = score;
             ctx_tt_store(ctx, root.key, depth, score, EXACT, &ordered[best_index]);
             if (pool->lazy_share_on) {
-                LazyShare *share = &pool->lazy_share;
-                root_mutex_lock(share->mutex);
-                if (depth > share->best_depth) {
-                    share->best_depth = depth;
-                    share->best_move_id = ordered[best_index].id;
-                    share->best_score = score;
-                    if (depth >= share->main_depth) {
-                        set_search_signal(&share->jump, 1);
-                    }
-                }
-                root_mutex_unlock(share->mutex);
+                share_finished_depth(&pool->lazy_share, depth, score, ordered[best_index].id);
             }
         }
     }
@@ -2016,9 +2203,11 @@ root_search_worker_loop(RootSearchWorker *worker)
                 ctx->tt_seed = NULL;
                 ctx->shared_tt = pool->shared_tt;
                 ctx->stop_signal = &pool->lazy_stop;
+                ctx->share = pool->lazy_share_on && (ctx->features & SEARCH_DEEP_TIMED) ? &pool->lazy_share : NULL;
                 lazy_helper_search(pool, (int) (worker - pool->workers), ctx);
                 ctx->shared_tt = NULL;
                 ctx->stop_signal = NULL;
+                ctx->share = NULL;
             }
         } else if (ready) {
             ctx->tt_seed = pool->tt_seed;
@@ -2529,6 +2718,42 @@ next_depth_fits(const double *iteration_seconds, int next_depth, double deadline
     return monotonic_seconds() + 0.5 * predicted < deadline_at;
 }
 
+/* Searches one root move until its score falls inside the window. Most misses are small, so the
+ * window follows the last bound and triples in width before that side opens completely: a full
+ * window after every near miss used to cost more than half of a deep search. */
+static int
+measure_root_move(
+    const RootSearch *root, int index, int depth, double alpha, double beta,
+    double step, double widest, SearchContext *ctx, uint64_t *nodes, double *score
+)
+{
+    for (;;) {
+        uint8_t flag = EXACT;
+        int status = evaluate_ordered_root_move(root, index, depth, alpha, beta, ctx, nodes, score, &flag);
+        if (status != 0 || (flag == EXACT && *score > alpha && *score < beta)) {
+            return status;
+        }
+        if (!isfinite(alpha) && !isfinite(beta)) {
+            return flag == EXACT ? 0 : -1;
+        }
+        step *= 3.0;
+        if (step > 9.0 * widest) {
+            alpha = -INFINITY;
+            beta = INFINITY;
+        } else if (*score <= alpha) {
+            beta = nextafter(alpha, INFINITY);
+            alpha = step > widest ? -INFINITY : *score - step;
+        } else {
+            alpha = nextafter(beta, -INFINITY);
+            beta = step > widest ? INFINITY : *score + step;
+        }
+    }
+}
+
+/* First window as a share of the usual aspiration window, and the widest one before a full search. */
+#define DEEP_WINDOW 0.3
+#define DEEP_WINDOW_LIMIT 9.0
+
 /* Evaluate the first move in a normal iteration and recover a failed aspiration. */
 static int
 prove_first_root_move(
@@ -2539,7 +2764,13 @@ prove_first_root_move(
     double alpha = isfinite(guess) ? guess - spread : -INFINITY;
     double beta = isfinite(guess) ? guess + spread : INFINITY;
     uint8_t flag = EXACT;
-    int status = evaluate_ordered_root_move(root, 0, depth, alpha, beta, ctx, nodes, score, &flag);
+    int status;
+    if ((ctx->features & SEARCH_DEEP_TIMED) && isfinite(guess)) {
+        double step = DEEP_WINDOW * spread;
+        return measure_root_move(root, 0, depth, guess - step, guess + step, step,
+            DEEP_WINDOW_LIMIT * spread, ctx, nodes, score);
+    }
+    status = evaluate_ordered_root_move(root, 0, depth, alpha, beta, ctx, nodes, score, &flag);
     if (status == 0 && (flag != EXACT || *score <= alpha || *score >= beta) && isfinite(guess)) {
         status = evaluate_ordered_root_move(root, 0, depth, -INFINITY, INFINITY, ctx, nodes, score, &flag);
     }
@@ -2554,32 +2785,58 @@ prove_root_depth(
     uint64_t *nodes, int *best_index, double *score
 )
 {
-    int index;
-    int status = prove_first_root_move(root, depth, guess, spread, ctx, nodes, score);
+    int deep = (ctx->features & SEARCH_DEEP_TIMED) != 0;
+    int claims = TEAM(ctx) != NULL && depth >= 6;
+    uint8_t deferred[MAX_MOVES];
+    int deferred_count = 0;
+    int turn;
+    int status;
+    ctx->root_depth = depth;
+    status = prove_first_root_move(root, depth, guess, spread, ctx, nodes, score);
     if (status != 0) {
         return status;
     }
     *best_index = 0;
-    for (index = 1; index < legal_count; ++index) {
+    for (turn = 1; turn < legal_count + deferred_count; ++turn) {
+        int index = turn < legal_count ? turn : deferred[turn - legal_count];
+        uint64_t claim = 0;
         double value;
         uint8_t flag = EXACT;
-        double alpha = root_cutoff(root, index, *best_index, *score);
+        double alpha;
+        double beta;
+        if (claims) {
+            claim = claim_tag(root->key ^ mix_hash64(root->ordered_root[index].id + 1ULL), depth);
+            if (g_claims[claim >> 48] != claim) {
+                g_claims[claim >> 48] = claim;
+            } else if (turn < legal_count) {
+                deferred[deferred_count++] = (uint8_t) index;
+                continue;
+            } else {
+                claim = 0;
+            }
+        }
+        /* Rounded scores tie often. Only a better one may replace the leader in a deep search. */
+        alpha = deep ? *score : root_cutoff(root, index, *best_index, *score);
         /* First test whether a challenger can beat the incumbent. A lower
          * bound from that probe is never published as a completed score. */
-        double beta = (ctx->features & SEARCH_DEEP_TIMED) ? nextafter(alpha, INFINITY) : INFINITY;
+        beta = deep ? nextafter(alpha, INFINITY) : INFINITY;
         status = evaluate_ordered_root_move(root, index, depth, alpha, beta, ctx, nodes, &value, &flag);
-        if (status == 0 && flag == LOWERBOUND && beta != INFINITY) {
-            status = evaluate_ordered_root_move(root, index, depth, alpha, INFINITY, ctx, nodes, &value, &flag);
+        if (status == 0 && flag == LOWERBOUND && deep) {
+            double step = DEEP_WINDOW * spread;
+            status = measure_root_move(root, index, depth, alpha, value + step, step,
+                DEEP_WINDOW_LIMIT * spread, ctx, nodes, &value);
+            flag = EXACT;
             if (status == 1) {
                 /* Out of time while measuring by how much it wins. */
                 *best_index = index;
             }
         }
+        release_claim(claim);
         if (status != 0 || flag == LOWERBOUND) {
             return status != 0 ? status : -1;
         }
         if (flag == EXACT && (value > *score ||
-                (value == *score && root_wins_tie(root, index, *best_index)))) {
+                (!deep && value == *score && root_wins_tie(root, index, *best_index)))) {
             *score = value;
             *best_index = index;
         }
@@ -2607,6 +2864,7 @@ search_weighted_native_single_threaded_fast(
     int owns_solo_tt = 0;
     int completed_depth = 0;
     int depth;
+    int following;
     int status = 0;
 
     if (ctx == NULL) {
@@ -2647,20 +2905,25 @@ search_weighted_native_single_threaded_fast(
 #ifndef ABALONE_SINGLE_THREADED
     if (share != NULL) {
         ctx->stop_signal = &share->jump;
+        ctx->share = (ctx->features & SEARCH_DEEP_TIMED) ? share : NULL;
     }
 #else
     (void) share;
 #endif
-    for (depth = 1; depth <= requested_depth; ++depth) {
+    for (depth = 1; depth <= requested_depth; depth = following) {
         int best_index = -1;
         double score;
         double iteration_start;
+        following = next_depth(ctx, depth, requested_depth);
 #ifndef ABALONE_SINGLE_THREADED
         if (share != NULL) {
             int taken = 0;
             root_mutex_lock(share->mutex);
             set_search_signal(&share->jump, 0);
             share->main_depth = depth;
+            if (ctx->share != NULL && share->score_depth[depth & 1] > 0) {
+                parity_scores[depth & 1] = share->scores[depth & 1];
+            }
             if (share->best_depth >= depth) {
                 taken = share->best_depth;
                 best_move = g_move_catalog[share->best_move_id].move;
@@ -2676,7 +2939,7 @@ search_weighted_native_single_threaded_fast(
                 status = 0;
                 completed_depth = taken;
                 parity_scores[taken & 1] = best_score;
-                depth = taken;
+                following = next_depth(ctx, taken, requested_depth);
                 continue;
             }
         }
@@ -2698,10 +2961,11 @@ search_weighted_native_single_threaded_fast(
         status = prove_root_depth(root, depth, legal_count, parity_scores[depth & 1], spread,
                                   ctx, &total_nodes, &best_index, &score);
 #ifndef ABALONE_SINGLE_THREADED
-        if (status == 1 && share != NULL && (deadline_at < 0.0 || monotonic_seconds() < deadline_at)) {
+        if (status == DEPTH_SETTLED || (status == 1 && share != NULL &&
+                (deadline_at < 0.0 || monotonic_seconds() < deadline_at))) {
             /* Interrupted only because a helper finished this depth: go take its result. */
             ctx->deadline_polls = 0;
-            --depth;
+            following = depth;
             continue;
         }
 #endif
@@ -2718,6 +2982,11 @@ search_weighted_native_single_threaded_fast(
         best_move = ordered_root[best_index];
         best_score = score;
         completed_depth = depth;
+#ifndef ABALONE_SINGLE_THREADED
+        if (ctx->share != NULL) {
+            share_finished_depth(share, depth, score, best_move.id);
+        }
+#endif
 #if defined(__EMSCRIPTEN__) && defined(ABALONE_SINGLE_THREADED)
         wasm_publish_iteration(&best_move, best_score, total_nodes, depth);
 #endif
@@ -2954,6 +3223,7 @@ search_weighted_native_lazy(
     pool->lazy_share.mutex = &pool->mutex;
     pool->lazy_share.main_depth = 1;
     pool->lazy_share.best_depth = 0;
+    pool->lazy_share.score_depth[0] = pool->lazy_share.score_depth[1] = 0;
     set_search_signal(&pool->lazy_share.jump, 0);
     ++pool->search_id;
     root_mutex_lock(&pool->mutex);

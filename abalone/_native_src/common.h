@@ -188,6 +188,15 @@ extern SearchParams g_search_params;
 extern const SearchParams g_deep_params;
 void set_search_params(const SearchParams *params);
 
+/* A node this thread is still searching, kept so moves below it can tell when it is settled. */
+typedef struct {
+    uint64_t key;
+    double alpha;
+    double beta;
+    int depth;
+} PathNode;
+#define PATH_PLIES 64
+
 typedef struct {
     double weights[FEATURE_COUNT];
     int tie_break_lexicographic;
@@ -202,6 +211,16 @@ typedef struct {
     const volatile int32_t *stop_signal;
     unsigned int features;
     int null_active;
+    int probcut_active;
+    int next_ply;               /* distance from the root of the node searched next */
+    double score_step;          /* network scores are rounded to this; 0 keeps them exact */
+    struct LazyShare *share;    /* progress of the threads searching this root with us */
+    int root_depth;
+    PathNode path[PATH_PLIES];
+    unsigned int settled_polls;
+    int settled_ply;            /* where another thread's result ends our work, and that result */
+    double settled_value;
+    uint8_t settled_flag;
     NativeMove killer_moves[64];
     int quiescence_table_depth; /* shallower push searches skip the table */
     struct SharedTT *shared_tt; /* replaces tt and tt_seed when set */
@@ -333,6 +352,9 @@ void set_native_root_threads_override(int count);
  * requested. Fixed-depth comparisons keep their original pruning settings. */
 #define SEARCH_DEEP_TIMED 2048U
 #define DEEP_TIMED_MIN_DEPTH 20
+/* Steps per marble for network scores in deep timed searches. Differences below a sixty-fourth
+ * of a marble are noise, but every one of them makes a stored bound useless to a later search. */
+#define DEEP_SCORE_STEPS 64.0
 /* Scores positions with the loaded network instead of the weighted evaluation, in searches
  * whose weights match the ones stored with it. */
 #define SEARCH_NNUE 4096U

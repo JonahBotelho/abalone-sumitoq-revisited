@@ -1,4 +1,5 @@
 import json
+import math
 import os
 from pathlib import Path
 import unittest
@@ -12,6 +13,7 @@ from abalone.game.board import BLACK, WHITE, Board, str_to_pos
 from abalone.ai.registry import get_agent
 from abalone.native import generate_legal_moves
 
+SEARCH_LMR = 2
 SEARCH_KEEP_TABLE = 8192
 
 EXPECTED_MOVES = {
@@ -159,6 +161,9 @@ class NativeRegressionTests(unittest.TestCase):
                 # White is to move after this last move, which selects the network's second output.
                 values[move.to_notation()] = native.require_available()._nnue_evaluate(
                     native._encode_board_cells(child), child.score[BLACK], child.score[WHITE], BLACK, False)
+            # Deep timed searches round network scores to a sixty-fourth of a marble.
+            step = abs(weights[0]) / 64
+            values = {move: math.floor(value / step + 0.5) * step for move, value in values.items()}
             avoid = None
             for budget in (0, 5000, 5000):
                 with self.subTest(layout=layout, budget=budget, avoid=avoid):
@@ -177,6 +182,33 @@ class NativeRegressionTests(unittest.TestCase):
                     self.assertEqual(result["score"], max(values.values()))
                     avoid = result["move"]
                     self.assertEqual(values.pop(avoid.to_notation()), result["score"])
+
+    def test_threads_sharing_one_deep_search_agree_with_one_thread(self):
+        # Near the move limit and without late move reductions every line is searched to its end, so
+        # threads that split the tree and drop work another one has finished must find the same score.
+        engine = native.require_available()
+        features = engine._set_search_features(0)
+        engine._set_search_features(features & ~(SEARCH_LMR | SEARCH_KEEP_TABLE))
+        self.addCleanup(engine._set_search_features, features)
+        agent = get_agent("tournament-belgian-3")
+        weights = [agent.evaluator.weights[name] for name in FEATURE_ORDER]
+        for layout in ("standard", "belgian_daisy", "german_daisy"):
+            board = Board()
+            board.setup_layout(layout)
+            scores = {}
+            for threads in ("1", "3", "7"):
+                with patch.dict(os.environ, {"ABALONE_NATIVE_ROOT_THREADS": threads}):
+                    for _ in range(3):
+                        result = native.search_weighted(
+                            board, BLACK, weights, depth=20, max_quiescence_depth=2,
+                            time_budget_ms=60000, remaining_game_moves=6,
+                            tie_break="lexicographic", avoid_move=None, root_candidate_limit=0,
+                        )
+                        self.assertEqual(result["completed_depth"], 20)
+                        self.assertIn(result["move"], generate_legal_moves(board, BLACK))
+                        scores.setdefault(result["score"], set()).add(threads)
+            with self.subTest(layout=layout):
+                self.assertEqual(len(scores), 1, scores)
 
     def test_kept_table_saves_work_without_changing_the_answer(self):
         engine = native.require_available()
