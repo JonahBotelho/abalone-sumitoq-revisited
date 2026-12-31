@@ -22,14 +22,17 @@ The search changes also helped presets without a network. Same setup at 50 ms pe
 | `kyle` | 149 | 76 | 75 | +88 [+57, +119] |
 | `jonah` | 162 | 37 | 101 | +72 [+34, +111] |
 
-Finished depth with 19 helper threads and five seconds on the 21 positions in `tests/fixtures/search_positions.jsonl`, i7-13650HX laptop, depth limit 30 for both:
+Finished depth with 19 helper threads on the 21 positions in `tests/fixtures/search_positions.jsonl`, i7-13650HX laptop, depth limit 30 for both:
 
-| | Average | Median | Range |
-| --- | ---: | ---: | ---: |
-| Previous version | 21.67 | 22 | 17–25 |
-| This version | 23.81 | 24 | 19–28 |
+| Time per move | Average | Median | Range | Reached 30 |
+| --- | ---: | ---: | ---: | ---: |
+| Previous version, 5 s | 21.67 | 22 | 17–25 | 0/21 |
+| This version, 5 s | 23.81 | 24 | 19–28 | 0/21 |
+| This version, 15 s | 26.48 | 26 | 22–30 | 1/21 |
+| This version, 30 s | 27.33 | 28 | 24–30 | 4/21 |
+| This version, 60 s | 28.95 | 30 | 23–30 | 14/21 |
 
-In desktop Chrome with the threaded Wasm engine and five seconds, the first six plies on each layout averaged depth 21.1 against 18.8.
+In desktop Chrome with the threaded Wasm engine and five seconds, the first six plies on each layout averaged depth 20.6 against 18.9 (three runs of this version and two of the previous one).
 
 With the same threads, a full depth-30 search of the starting position took 84 s on Belgian Daisy and 45 s on German Daisy. Standard finished depth 29 in 190 s. This is selective search, as before: many lines are cut shorter than the stated depth.
 
@@ -93,6 +96,7 @@ All with the new network. Matches of up to 800 games, stopped early once a gain 
 
 ## Pitfalls
 
+- Windows can move a background process to the efficiency cores. On this laptop that cut one depth measurement from 44 to 13 million nodes per second, so check the node rate before trusting a timing.
 - Repeating a deep timed search on the same position in one process continues from the kept table. Time each pass in a new process.
 - Anything that changes how a position is scored or searched must go into the salt in `shared_tt_begin`.
 - The vector kernels need a hidden width that is a multiple of 256.
