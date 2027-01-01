@@ -174,9 +174,11 @@ This is an offline experiment that can take several hours. The script saves each
 
 ## Opening book
 
-The published book contains 179 positions searched to depth 30 with the [evaluation network](evaluation-network.md). These cover the first move as Black and a response as White to each of the 176 legal Black openings across all layouts. Offline generation on a Core i7-13650HX laptop took 2 hours 35 minutes, with a 20-minute budget per position, and searched 393 billion nodes. All 179 completed the requested depth, and the slowest took just under ten minutes.
+The published book contains 349 positions searched to depth 30 with the [evaluation network](evaluation-network.md). These cover the first move as Black, a response as White to each of the 176 legal Black openings across all layouts, and Black's second turn after each of the 170 replies to its own book opening. Offline generation of the first 179 on a Core i7-13650HX laptop took 2 hours 35 minutes, with a 20-minute budget per position, and searched 393 billion nodes. All 179 completed the requested depth, and the slowest took just under ten minutes. The other 170 were added after the depth 30 work and took ten minutes and 23 billion nodes, the slowest 208 s.
 
-The book now also answers searches that ask for depth 26 to 30, which the depth-25 book could not. It picks a different move in 32 of the 179 positions. Playing both moves out from those 32 at 200 ms per move, 768 games in total, showed no measurable difference: the new moves scored 0.533 and the old ones 0.546, a gap of −0.013 with a 95% interval from −0.040 to +0.014.
+Black's second turn matters most on the standard layout. Searched live for five seconds with 20 threads, 1 of its 44 positions finished depth 30 and the average was 26.1. All 126 on the other two layouts finished it. The live move and the book move differ in 44 of the 170 positions. Playing both out at 200 ms per move, 1,056 games in total, gave the same score, a gap of 0.000 with a 95% interval from −0.020 to +0.020. So these entries save time and add depth, but are not a measured gain in strength.
+
+The book also answers searches that ask for depth 26 to 30, which the depth-25 book could not. It picks a different move in 32 of the first 179 positions. Playing both moves out from those 32 at 200 ms per move, 768 games in total, showed no measurable difference: the new moves scored 0.533 and the old ones 0.546, a gap of −0.013 with a 95% interval from −0.040 to +0.014.
 
 | Layout | Black's book move | Possible first moves covered as White | Offline time for Black's first move |
 | --- | --- | ---: | ---: |
@@ -188,13 +190,13 @@ The book stores the exact side to move, scores and board. A lookup checks the ag
 
 A book entry reports the **offline** completed depth and zero live search nodes. It can exceed the requested depth. Missing, stale or malformed entries fall back to the usual move selection.
 
-Build the three roots and all replies to a legal first move with
+Build the published positions with
 
 ```bash
-python scripts/build_opening_book.py --depth 30 --budget-ms 1200000 --output build/opening-book.json
+python scripts/build_opening_book.py --depth 30 --budget-ms 1200000 --jobs 4 --extend-black --output build/opening-book.json
 ```
 
-To continue after a timeout, repeat with `--resume` and a larger budget. Add `--extend-black` to search Black's next turn after each reply to the chosen book opening. Use `--roots-only` for a quick run. With `--jobs 2` two positions share the available CPU threads. Positions are saved individually and only after a complete search at the requested depth. Parallel runs can choose different legal moves. The game reads `abalone/static/opening-book.json`.
+To continue after a timeout, repeat with `--resume` and a larger budget. Leave out `--extend-black` to skip Black's second turn. Use `--roots-only` for a quick run. With `--jobs 4` four positions share the available CPU threads. Positions are saved individually and only after a complete search at the requested depth. Parallel runs can choose different legal moves. The game reads `abalone/static/opening-book.json`.
 
 ## Thinking during a human turn
 
@@ -219,5 +221,4 @@ Emscripten reported two nonfatal warnings during the final build. The installed 
 1. **Repeat the speed tests on more positions.** Run the final binaries at both three and five seconds on the 96 extra positions sampled from the timed matches, followed by tactical endgames. Break out the median, the slowest 10% and the proportion reaching 20 and 25 on each layout. Include both browser engines on a laptop or phone. Single-threaded Belgian Daisy is the clearest weak spot in the current timing data.
 2. **Check strength at the target clock.** Play color-swapped one- to five-second games against the baseline and several other presets. Give both engines the same updated weights in a second run to isolate the search policy. Check captures and time tiebreaks separately. Short-clock wins are encouraging, but cannot prove that more selective search is harmless on every tactical position.
 3. **Fit at the new playing depth.** The second training set had median depth 13. Collect fresh depth-20–25 examples using the saved-game option above. Try a feature that distinguishes a marble in immediate ejection danger from a safe edge marble. Compare the cost per evaluated position and require a win in independent games before adopting it. Rebuild the book after any weight change.
-4. **Cover Black's second turn.** The existing generator supports `--resume --extend-black`. The three chosen openings have 170 possible White replies in total. Completing this extension would bring the book to 349 positions. Check legality and completed depth in both clients before publishing it.
-5. **Measure the value of thinking during human turns.** Track the first and second predictions separately and measure time saved on a hit. Compare the current depth-six guess with deeper guesses under the same 250 ms prediction budget. Retain the ability to disable pondering and the normal foreground budget on a miss.
+4. **Measure the value of thinking during human turns.** Track the first and second predictions separately and measure time saved on a hit. Compare the current depth-six guess with deeper guesses under the same 250 ms prediction budget. Retain the ability to disable pondering and the normal foreground budget on a miss.
