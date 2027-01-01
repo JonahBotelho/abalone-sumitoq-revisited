@@ -87,7 +87,7 @@ All with the new network. Matches of up to 800 games, stopped early once a gain 
 | Only ejections after 4 plies of push search | 50 ms | −6 |
 
 - **Root reductions finish about half a ply deeper without playing better** (12.43 against 11.88 plies at 150 ms). Depth by itself is not strength, so they stayed out.
-- A shallow search predicts a deep one well (standard deviation 0.11 marbles for depth 4 against 8), but probcut did not reduce the nodes needed for a given depth.
+- A shallow search predicts a deep one well (standard deviation 0.11 marbles for depth 4 against 8), but probcut did not reduce the nodes needed for a given depth. It does with the later root windows, see [depth 30](2026-12-31-depth-30.md).
 - A larger shared table (2^23 entries) reached less depth than 2^21.
 - Training without the generation 1 data gave −2 [−14, +11].
 
