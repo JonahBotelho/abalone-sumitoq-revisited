@@ -74,12 +74,12 @@ def _search(position, config):
     return label, position_key(board, player), result, elapsed
 
 
-def _deepen(position, entry, floor, budget_ms):
+def _deepen(position, entry, floor, limit, budget_ms):
     """Search two plies deeper at a time on the kept table. Return the last finished depth."""
     label, board, player = position
     deadline = perf_counter() + budget_ms / 1000
     depth = entry.get("depth", floor)
-    while depth + 2 <= MAX_SEARCH_DEPTH:
+    while depth + 2 <= limit:
         left = int((deadline - perf_counter()) * 1000)
         if left < 1:
             break
@@ -91,21 +91,34 @@ def _deepen(position, entry, floor, budget_ms):
     return label, position_key(board, player), entry
 
 
-def deepen_book(path, book, positions, budget_ms, pool):
-    """Shallowest entries first, so an interrupted run leaves an even book."""
+def deepen_book(path, book, limit, budget_ms, pool):
+    """Opening moves first, as they decide which replies follow. Then the shallowest entries."""
     entries, floor = book["entries"], book["settings"]["depth"]
-    known = [(entries[position_key(*item[1:])], item) for item in positions if read_entry(entries, *item[1:])]
-    known.sort(key=lambda pair: pair[0].get("depth", floor))
-    if pool is None:
-        done = (_deepen(item, entry, floor, budget_ms) for entry, item in known)
-    else:
-        done = (future.result() for future in as_completed(
-            [pool.submit(_deepen, item, entry, floor, budget_ms) for entry, item in known]))
-    for label, key, entry in done:
-        print(f"{label:<32} depth {entry.get('depth', floor)}", flush=True)
-        if entry != entries[key]:
-            entries[key] = entry
-            write_book(path, book)
+    follows_black = book.get("covered_plies", 0) >= 3
+    finished = set()
+    for roots_only in (True, False):
+        positions = {position_key(*item[1:]): item
+                     for item in opening_positions(roots_only, entries if follows_black else None)}
+        if follows_black and not roots_only:
+            # Replies to an opening move that is no longer played are out of reach.
+            for key in entries.keys() - positions.keys():
+                del entries[key]
+        # A reply to a new opening move has no entry yet. Its first search is the common depth.
+        todo = [(entries.get(key, {"depth": floor - 2}), item) for key, item in positions.items()
+                if key not in finished and (key in entries or follows_black)]
+        todo.sort(key=lambda pair: pair[0].get("depth", floor))
+        if pool is None:
+            done = (_deepen(item, entry, floor, limit, budget_ms) for entry, item in todo)
+        else:
+            done = (future.result() for future in as_completed(
+                [pool.submit(_deepen, item, entry, floor, limit, budget_ms) for entry, item in todo]))
+        for label, key, entry in done:
+            print(f"{label:<32} depth {entry.get('depth', floor)}", flush=True)
+            finished.add(key)
+            if "move" in entry and entry != entries.get(key):
+                entries[key] = entry
+                write_book(path, book)
+    return len(positions.keys() - entries.keys()) if follows_black else 0
 
 
 def finished_searches(positions, entries, config, pool):
@@ -137,7 +150,7 @@ def main():
                           help="Also cover Black's second turn after every reply to its book opening")
     parser.add_argument("--output", type=Path, default=BOOK_PATH)
     parser.add_argument("--deepen", action="store_true",
-                        help="Search the finished book in --output deeper, for --budget-ms per position")
+                        help="Search the finished book in --output on to --depth, for up to --budget-ms per position")
     parser.add_argument("--resume", action="store_true", help="Reuse completed searches with matching settings")
     args = parser.parse_args()
     if not 1 <= args.budget_ms <= 2**31 - 1:
@@ -157,6 +170,8 @@ def main():
             settings = book_settings(agent, book["settings"].get("depth"))
         if not isinstance(book, dict) or book.get("settings") != settings or not isinstance(book.get("entries"), dict):
             parser.error("Output does not match this preset and depth. Choose a new --output.")
+        if args.deepen and args.depth <= settings["depth"]:
+            parser.error(f"--deepen needs a --depth above {settings['depth']}.")
     entries = book["entries"]
     config = AgentConfig(depth=args.depth, time_budget_ms=args.budget_ms)
     missed = 0
@@ -170,8 +185,9 @@ def main():
     )
     with executor as pool:
         if args.deepen:
-            positions = list(opening_positions(continuations=entries if book.get("covered_plies", 0) >= 3 else None))
-            deepen_book(args.output, book, positions, args.budget_ms, pool)
+            missed = deepen_book(args.output, book, args.depth, args.budget_ms, pool)
+            if missed:
+                parser.exit(1, f"{missed} positions without an entry. Repeat with a larger --budget-ms.\n")
             return
         for positions in phases:
             for label, key, result, elapsed in finished_searches(positions, entries, config, pool):

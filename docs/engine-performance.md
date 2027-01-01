@@ -174,17 +174,19 @@ This is an offline experiment that can take several hours. The script saves each
 
 ## Opening book
 
-The published book contains 349 positions searched to depth 30 with the [evaluation network](evaluation-network.md). These cover the first move as Black, a response as White to each of the 176 legal Black openings across all layouts, and Black's second turn after each of the 170 replies to its own book opening. Offline generation of the first 179 on a Core i7-13650HX laptop took 2 hours 35 minutes, with a 20-minute budget per position, and searched 393 billion nodes. All 179 completed the requested depth, and the slowest took just under ten minutes. The other 170 were added after the depth 30 work and took ten minutes and 23 billion nodes, the slowest 208 s.
+The published book contains 349 positions searched with the [evaluation network](evaluation-network.md). These cover the first move as Black, a response as White to each of the 176 legal Black openings across all layouts, and Black's second turn after each of the 170 replies to its own book opening. All 260 on Belgian Daisy and German Daisy are searched to depth 40, and so is the first move on the standard layout. Of the other 88 standard positions, 81 reached depth 36, five 34 and two 32.
 
-Black's second turn matters most on the standard layout. Searched live for five seconds with 20 threads, 1 of its 44 positions finished depth 30 and the average was 26.1. All 126 on the other two layouts finished it. The live move and the book move differ in 44 of the 170 positions. Playing both out at 200 ms per move, 1,056 games in total, gave the same score, a gap of 0.000 with a 95% interval from −0.020 to +0.020. So these entries save time and add depth, but are not a measured gain in strength.
+The book was first built at depth 30 on a Core i7-13650HX laptop, in about 2 hours 45 minutes. Searching on from there took another 2 hours 40 minutes, with up to 500 seconds per position and four at a time. The deeper search picks another move in 65 of the 261 positions that are left when turned and mirrored ones count once. Playing both moves out at 200 ms per move, 1,560 games in total, showed no measurable difference, a gap of −0.005 with a 95% interval from −0.026 to +0.016. The [depth 40 book note](../handoff/2027-01-01-depth-40-book.md) has the details.
 
-The book also answers searches that ask for depth 26 to 30, which the depth-25 book could not. It picks a different move in 32 of the first 179 positions. Playing both moves out from those 32 at 200 ms per move, 768 games in total, showed no measurable difference: the new moves scored 0.533 and the old ones 0.546, a gap of −0.013 with a 95% interval from −0.040 to +0.014.
+The next two comparisons were made with the depth-30 book. Black's second turn matters most on the standard layout. Searched live for five seconds with 20 threads, 1 of its 44 positions finished depth 30 and the average was 26.1. All 126 on the other two layouts finished it. The live move and the book move differ in 44 of the 170 positions. Playing both out at 200 ms per move, 1,056 games in total, gave the same score, a gap of 0.000 with a 95% interval from −0.020 to +0.020. So these entries save time and add depth, but are not a measured gain in strength.
 
-| Layout | Black's book move | Possible first moves covered as White | Offline time for Black's first move |
+Going from depth 25 to 30 picked a different move in 32 of the first 179 positions. Playing both moves out from those 32 at 200 ms per move, 768 games in total, showed no measurable difference: the new moves scored 0.533 and the old ones 0.546, a gap of −0.013 with a 95% interval from −0.040 to +0.014.
+
+| Layout | Black's book move | Possible first moves covered as White | Time from depth 30 to 40 for Black's first move |
 | --- | --- | ---: | ---: |
-| Standard | `3:a1d4` | 44 | 352.78 s |
-| Belgian Daisy | `3:i9f6` | 52 | 84.43 s |
-| German Daisy | `2:g7e7` | 80 | 45.39 s |
+| Standard | `3:a1d4` | 44 | 313 s |
+| Belgian Daisy | `3:i9f6` | 52 | 24 s |
+| German Daisy | `2:c3e3` | 80 | 28 s |
 
 The book stores the exact side to move, scores and board. A lookup checks the agent, weights, network fingerprint, tie break, quiescence settings and legality. A search with a clock can use an entry whatever depth it asks for. A search without one only uses entries that are at least as deep as the request. An approaching game limit, a repeated move to avoid, a seeded opening or an analysis request for root alternatives skips the book. The human-play clients use it automatically for compatible searches. AI matches and direct engine timing bypass it.
 
@@ -194,9 +196,10 @@ Build the published positions with
 
 ```bash
 python scripts/build_opening_book.py --depth 30 --budget-ms 1200000 --jobs 4 --extend-black --output build/opening-book.json
+python scripts/build_opening_book.py --deepen --depth 40 --budget-ms 500000 --jobs 4 --output build/opening-book.json
 ```
 
-To continue after a timeout, repeat with `--resume` and a larger budget. Leave out `--extend-black` to skip Black's second turn. Use `--roots-only` for a quick run. With `--jobs 4` four positions share the available CPU threads. Positions are saved individually and only after a complete search at the requested depth. Parallel runs can choose different legal moves. `--deepen` takes a finished book and searches each position further, two plies at a time and shallowest first, with `--budget-ms` per position. An entry searched past the common depth stores its own `depth`. The game reads `abalone/static/opening-book.json`.
+To continue after a timeout, repeat with `--resume` and a larger budget. Leave out `--extend-black` to skip Black's second turn. Use `--roots-only` for a quick run. With `--jobs 4` four positions share the available CPU threads. Positions are saved individually and only after a complete search at the requested depth. Parallel runs can choose different legal moves. `--deepen` takes a finished book and searches each position on to `--depth`, two plies at a time, with up to `--budget-ms` per position. The first moves go first, because a new one changes which replies are needed, then the shallowest entries. An entry searched past the common depth stores its own `depth`. The game reads `abalone/static/opening-book.json`.
 
 ## Thinking during a human turn
 

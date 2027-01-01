@@ -140,12 +140,45 @@ class OpeningBookTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, patch.object(build_opening_book, "search_best_move", search):
             path = Path(directory) / "book.json"
             path.write_text(json.dumps(book), encoding="utf-8")
-            argv = ["build_opening_book.py", "--output", str(path), "--deepen", "--budget-ms", "60000"]
+            argv = ["build_opening_book.py", "--output", str(path), "--deepen", "--depth", "40", "--budget-ms", "60000"]
             with patch.object(sys, "argv", argv), redirect_stdout(io.StringIO()):
                 build_opening_book.main()
             entry = json.loads(path.read_text(encoding="utf-8"))["entries"][key]
         self.assertEqual(entry, {"move": generate_legal_moves(self.board, BLACK)[0].to_notation(),
                                  "score": 34.0, "depth": 34})
+
+    def test_deepening_follows_a_new_opening_move(self):
+        def search(board, player, agent, config):
+            return SimpleNamespace(move=generate_legal_moves(board, player)[1], score=float(config.depth), nodes=12,
+                                   timed_out=position_key(board, player) == too_slow, completed_depth=config.depth)
+
+        def any_move(board, player, index=0):
+            return {"score": 1.0, "move": generate_legal_moves(board, player)[index].to_notation()}
+
+        entries = {position_key(board, player): any_move(board, player) for _, board, player in opening_positions()}
+        old = dict(entries)
+        for _, board, player in opening_positions(continuations=old):
+            entries.setdefault(position_key(board, player), any_move(board, player))
+        book = {"settings": book_settings(self.agent, BOOK_DEPTH), "entries": entries, "covered_plies": 3}
+        with tempfile.TemporaryDirectory() as directory, patch.object(build_opening_book, "search_best_move", search):
+            path = Path(directory) / "book.json"
+            path.write_text(json.dumps(book), encoding="utf-8")
+            argv = ["build_opening_book.py", "--output", str(path), "--deepen", "--depth", "32"]
+            moved = {position_key(board, player): any_move(board, player, 1)
+                     for _, board, player in opening_positions(roots_only=True)}
+            expected = {position_key(board, player) for _, board, player in opening_positions(continuations=moved)}
+            too_slow = next(iter(expected - old.keys()))
+            with patch.object(sys, "argv", argv), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as interrupted:
+                    build_opening_book.main()
+                self.assertEqual(interrupted.exception.code, 1)
+                partial = json.loads(path.read_text(encoding="utf-8"))["entries"]
+                self.assertEqual(set(partial), expected - {too_slow})
+                too_slow = None
+                build_opening_book.main()
+            entries = json.loads(path.read_text(encoding="utf-8"))["entries"]
+        self.assertEqual(set(entries), expected)
+        self.assertEqual({entry["depth"] for entry in entries.values()}, {32})
 
     def test_illegal_malformed_and_stale_entries_fall_back(self):
         key = position_key(self.board, BLACK)
