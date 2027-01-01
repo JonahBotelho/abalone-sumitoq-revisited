@@ -37,7 +37,9 @@ async function loadEngine(singleThreaded) {
     if (canUseThreads) {
         try {
             const mod = await loadModule(new URL('./wasm/abalone_engine.js', import.meta.url), true);
-            return { mod, threaded: true, mode: 'mt', fallbackReason: null };
+            // The page can end a search early through the shared memory.
+            const cancel = { memory: mod.HEAPU8.buffer, address: mod._wasm_cancel_flag() };
+            return { mod, threaded: true, mode: 'mt', fallbackReason: null, cancel };
         } catch (err) {
             fallbackReason = err.message || String(err);
         }

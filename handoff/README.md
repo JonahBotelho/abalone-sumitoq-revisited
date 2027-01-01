@@ -15,6 +15,7 @@ Longer reference material belongs in [docs/](../docs/). Link to it from here ins
 
 | Date | Topic | Branch |
 | --- | --- | --- |
+| 2027-01-01 | [Past depth 30, and thinking on the human's turn](2027-01-01-past-depth-30.md) | `perf/stronger-eval` |
 | 2026-12-31 | [Depth 30 inside a five-second turn](2026-12-31-depth-30.md) | `perf/stronger-eval` |
 | 2026-12-31 | [Bigger evaluation network and a table that carries over between turns](2026-12-31-deeper-engine.md) | `perf/stronger-eval` |
 | 2026-12-19 | [Shared C search speed and strategy trials](2026-12-19-search-optimization.md) | `perf/optimization-improvements` |

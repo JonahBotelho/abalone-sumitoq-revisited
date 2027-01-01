@@ -127,6 +127,13 @@ wasm_is_threaded(void)
 #endif
 }
 
+/* With shared memory the page can end a search early by writing here. */
+EMSCRIPTEN_KEEPALIVE volatile int32_t *
+wasm_cancel_flag(void)
+{
+    return &g_cancel_search;
+}
+
 EMSCRIPTEN_KEEPALIVE void
 wasm_set_max_threads(int count)
 {

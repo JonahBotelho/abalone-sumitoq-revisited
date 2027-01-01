@@ -15,7 +15,7 @@ CONTROLLER_AI = "ai"
 
 VALID_MODES = {MODE_HVH, MODE_HVA, MODE_AVA}
 VALID_LAYOUTS = {"standard", "belgian_daisy", "german_daisy"}
-MAX_SEARCH_DEPTH = 30
+MAX_SEARCH_DEPTH = 60
 
 
 @dataclass(frozen=True)

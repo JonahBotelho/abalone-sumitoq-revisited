@@ -98,7 +98,7 @@ function updateEngineStatus() {
     }
     if (session.pondering) {
         pill.classList.add('thinking');
-        pill.title = 'The AI is considering likely replies on one background worker.';
+        pill.title = 'The AI is preparing answers to your likely moves.';
         text.textContent = 'AI pondering…';
         return;
     }

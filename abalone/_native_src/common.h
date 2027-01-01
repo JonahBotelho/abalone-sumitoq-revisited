@@ -17,8 +17,10 @@
 #endif
 
 #ifndef ABALONE_TT_MAX_ENTRIES
-#ifdef __EMSCRIPTEN__
+#if defined(__EMSCRIPTEN__) && defined(ABALONE_SINGLE_THREADED)
 #define ABALONE_TT_MAX_ENTRIES (1U << 19) /* 524,288 entries (~16 MB) */
+#elif defined(__EMSCRIPTEN__)
+#define ABALONE_TT_MAX_ENTRIES (1U << 20) /* 1,048,576 entries (~32 MB) */
 #else
 #define ABALONE_TT_MAX_ENTRIES (1U << 21) /* 2,097,152 entries (~64 MB) */
 #endif
@@ -334,6 +336,8 @@ int search_weighted_native_serial_for_testing(
 int debug_resolve_root_worker_count(int legal_count, unsigned int cpu_count);
 /* Zero restores environment and hardware-based worker selection. */
 void set_native_root_threads_override(int count);
+/* Nonzero ends the running search as if its time were up. Another thread can set it. */
+extern volatile int32_t g_cancel_search;
 
 /* Selective search features, used only by the fast search paths. */
 #define SEARCH_NULL_MOVE 1U

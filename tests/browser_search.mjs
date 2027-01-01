@@ -9,6 +9,7 @@ import { BLACK, WHITE, BrowserGameSession, createLayout } from '../abalone/stati
 if (!isMainThread) {
     globalThis.self = globalThis;
     self.postMessage = message => parentPort.postMessage(message);
+    if (workerData.threads) self.crossOriginIsolated = true;
     if (workerData.noSimd) {
         self.crossOriginIsolated = true;
         WebAssembly.validate = () => false;
@@ -27,9 +28,10 @@ if (!isMainThread) {
             return { ok: false };
         }
     };
+    let threads = false;
     globalThis.Worker = class {
         constructor(url) {
-            this.thread = new NodeWorker(new URL(import.meta.url), { workerData: { url: url.href } });
+            this.thread = new NodeWorker(new URL(import.meta.url), { workerData: { url: url.href, threads } });
             this.thread.on('message', data => this.onmessage({ data }));
             this.thread.on('error', error => this.onerror(error));
         }
@@ -74,7 +76,7 @@ if (!isMainThread) {
                 const { moves } = await session._legalMoves();
                 const first = await session.applyAgentMove();
                 assert.equal(first.search.decision_source, 'opening_book');
-                assert.equal(first.search.completed_depth, 30);
+                assert(first.search.completed_depth >= 30);
                 assert.equal(first.search.nodes, 0);
                 const afterFirst = session.cells;
                 count++;
@@ -87,7 +89,7 @@ if (!isMainThread) {
                     session.scores = child.scores;
                     const reply = await session._bookResult(agent, 30, 79, null);
                     assert(reply?.move, `Missing reply for ${layout} ${marbles}/${dirIdx}`);
-                    assert.equal(reply.completedDepth, 30);
+                    assert(reply.completedDepth >= 30);
                     count++;
                 }
                 if (session.openingBook.covered_plies === 3) {
@@ -102,7 +104,7 @@ if (!isMainThread) {
                         session.cells = Uint8Array.from(child.cells);
                         session.scores = child.scores;
                         const second = await session._bookResult(agent, 30, 78, null);
-                        assert.equal(second?.completedDepth, 30, `Missing continuation for ${layout}`);
+                        assert(second?.completedDepth >= 30, `Missing continuation for ${layout}`);
                         continuations++;
                     }
                 }
@@ -112,7 +114,9 @@ if (!isMainThread) {
 
             // Check the eligibility and fallback paths on a real, covered position.
             await session.reset();
-            assert.equal((await session._bookResult(agent, 25, 80, null)).completedDepth, 30);
+            assert((await session._bookResult(agent, 25, 80, null)).completedDepth >= 30);
+            assert((await session._bookResult(agent, 60, 80, null)).completedDepth >= 30, 'A clocked search still uses the book');
+            assert.equal(await session._bookResult(agent, 60, 80, null, false), null);
             assert.equal(await session._bookResult(agent, 25, 39, null), null);
             assert.equal(await session._bookResult(agent, 25, 80, {}), null);
             assert.equal(await session._bookResult({ ...agent, tie_break: 'first' }, 25, 80, null), null);
@@ -122,7 +126,11 @@ if (!isMainThread) {
             const book = session.openingBook;
             const key = `${BLACK}:0:0:${session.cells.join('')}`;
             assert(book.entries[key]);
-            for (const entry of [null, { move: 'invalid', score: 1 }, { ...book.entries[key], score: Infinity }]) {
+            session.openingBook = { settings: book.settings, entries: { [key]: { ...book.entries[key], depth: 36 } } };
+            assert.equal((await session._bookResult(agent, 25, 80, null)).completedDepth, 36);
+            assert.equal(await session._bookResult(agent, 25, 45, null), null);
+            for (const entry of [null, { move: 'invalid', score: 1 }, { ...book.entries[key], score: Infinity },
+                { ...book.entries[key], depth: 29 }, { ...book.entries[key], depth: 61 }]) {
                 session.openingBook = { settings: book.settings, entries: { [key]: entry } };
                 assert.equal(await session._bookResult(agent, 25, 80, null), null);
             }
@@ -160,6 +168,10 @@ if (!isMainThread) {
             assert(hit && miss);
             return { hit, miss };
         }
+        // Every answer gets prepared in the end. Forget some to test a miss.
+        function forgetHalf(job) {
+            job.replies.splice(0, job.replies.length >> 1);
+        }
         async function predictions() {
             const state = await humanTurn();
             const job = session.ponder;
@@ -167,9 +179,13 @@ if (!isMainThread) {
             assert.equal(job.engine.singleThreaded, true);
             await session.getState();
             assert.equal(session.ponder, job, 'A refresh must not restart the background search');
-            for (let i = 0; i < 500 && session.pondering; i++) await delay(10);
+            const worker = job.engine;
+            for (let i = 0; i < 1500 && session.pondering; i++) await delay(10);
             assert.equal(session.pondering, false, 'The background worker should exit after its replies');
-            assert.equal(job.replies.length, 2);
+            assert.equal(worker.worker, null);
+            assert.equal(job.replies.length, state.legal_moves.length);
+            assert(job.replies.every(reply => reply.result.completedDepth === 4));
+            forgetHalf(job);
             return findMoves(job);
         }
 
@@ -201,9 +217,12 @@ if (!isMainThread) {
         // the live clock to expire so the completed background depth must win.
         await humanTurn({ ai_depth: 25, max_moves: 34 });
         const job = session.ponder;
-        for (let i = 0; i < 500 && !(job.replies[0]?.result.completedDepth >= 7); i++) await delay(10);
-        assert(job.replies[0]?.result.completedDepth >= 7);
+        const deepest = () => Math.max(0, ...job.replies.map(reply => reply.result?.completedDepth ?? 0));
+        for (let i = 0; i < 1500 && deepest() < 20; i++) await delay(10);
+        assert(deepest() >= 20);
+        for (let i = 0; i < 100 && !job.engine?.busySearch; i++) await delay(1);
         assert(job.engine?.busySearch);
+        job.replies.forEach(reply => { if (!(reply.result?.completedDepth >= 20)) reply.cells = new Uint8Array(61); });
         const interrupted = await findMoves(job);
         assert((await session.applyHumanMove(interrupted.hit)).ok);
         const completed = session.ponderHit.result.completedDepth;
@@ -240,5 +259,50 @@ if (!isMainThread) {
     } finally {
         session.cancelPonder();
         session.engine?.dispose();
+    }
+
+    // With shared memory the same engine thinks on the human turn and stops at once.
+    threads = true;
+    globalThis.navigator.hardwareConcurrency = 4;
+    const shared = new BrowserGameSession();
+    try {
+        await shared.init();
+        assert.equal(shared.engine.status.threaded, true);
+        const worker = shared.engine.worker;
+        const agentId = 'tournament-belgian-3';
+        assert.equal((await shared.configure({
+            mode: 'hva', human_side: WHITE, black_ai_id: agentId, white_ai_id: agentId,
+            board_layout: 'belgian_daisy', ai_depth: 40, max_moves: 400,
+            player1_time_per_turn_s: 1, player2_time_per_turn_s: 600,
+        })).ok, true);
+        await shared.reset();
+        shared.openingBook = null;
+        assert((await shared.applyAgentMove()).ok);
+        const state = await shared.getState();
+        const job = shared.ponder;
+        assert.equal(job.engine, shared.engine);
+        for (let i = 0; i < 1500 && !(job.replies.length && job.replies.every(r => r.result)); i++) await delay(10);
+        assert(shared.engine.busySearch);
+        const start = performance.now();
+        assert((await shared.applyHumanMove(state.legal_moves[0])).ok);
+        assert(performance.now() - start < 500, 'The human move must not wait for the search');
+        assert(shared.ponderHit.result.completedDepth > 0);
+        const answer = await shared.applyAgentMove();
+        assert(answer.ok, answer.error);
+        assert(answer.search.completed_depth >= 10);
+
+        // Pausing ends the search without losing the worker and its table.
+        await shared.getState();
+        for (let i = 0; i < 500 && !shared.engine.busySearch; i++) await delay(1);
+        assert(shared.engine.busySearch);
+        await shared.togglePause();
+        assert.equal(shared.ponder, null);
+        for (let i = 0; i < 100 && shared.engine.busySearch; i++) await delay(10);
+        assert.equal(shared.engine.busySearch, false);
+        assert.equal(Atomics.load(shared.engine.cancelFlag, 0), 0);
+        assert.equal(shared.engine.worker, worker);
+    } finally {
+        shared.cancelPonder();
+        shared.engine?.dispose();
     }
 }

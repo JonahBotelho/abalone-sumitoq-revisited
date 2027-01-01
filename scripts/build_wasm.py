@@ -18,6 +18,7 @@ EXPORTED_FUNCTIONS = [
     "_wasm_init",
     "_wasm_is_threaded",
     "_wasm_set_max_threads",
+    "_wasm_cancel_flag",
     "_wasm_generate_legal_moves",
     "_wasm_apply_move",
     "_wasm_evaluate_weighted",
@@ -45,11 +46,13 @@ COMMON_FLAGS = [
 # explicit SIMD in the evaluator and let the bitboard loops stay scalar.
 SIMD_FLAGS = ["-msimd128", "-msse2", "-fno-vectorize"]
 SINGLE_FLAGS = ["-DABALONE_SINGLE_THREADED=1", "-sINITIAL_MEMORY=33554432"]
+# One helper per spare logical CPU, like ROOT_WORKER_DEFAULT_CAP in search.c.
+POOL_SIZE = "Math.min(15,Math.max(1,(globalThis.navigator?.hardwareConcurrency||5)-1))"
 BUILDS = {
     "mt": (
         "abalone_engine.js",
-        ["-pthread", "-sPTHREAD_POOL_SIZE=4", "-sDEFAULT_PTHREAD_STACK_SIZE=2097152",
-         "-sINITIAL_MEMORY=67108864", *SIMD_FLAGS],
+        ["-pthread", f"-sPTHREAD_POOL_SIZE={POOL_SIZE}", "-sDEFAULT_PTHREAD_STACK_SIZE=2097152",
+         "-sINITIAL_MEMORY=134217728", *SIMD_FLAGS],
     ),
     "st": ("abalone_engine_st.js", [*SINGLE_FLAGS, *SIMD_FLAGS]),
     "scalar": ("abalone_engine_st_scalar.js", SINGLE_FLAGS),

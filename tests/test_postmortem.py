@@ -31,7 +31,7 @@ class PostmortemTests(unittest.TestCase):
             self.assertEqual(parser.parse_args(["--depth", str(depth)]).depth, depth)
 
     def test_invalid_options_fail_before_launch(self):
-        for args in (["--model", "unknown"], ["--depth", "0"], ["--depth", "31"],
+        for args in (["--model", "unknown"], ["--depth", "0"], ["--depth", "61"],
                      ["--time-limit", "nan"], ["--time-limit", "0"]):
             with self.subTest(args=args), redirect_stderr(io.StringIO()):
                 with self.assertRaises(SystemExit) as error:

@@ -73,16 +73,25 @@ def lookup_opening(
     if not isinstance(settings, dict) or settings.get("agent_id") != agent.id:
         return None
     depth = settings.get("depth")
-    if (type(depth) is not int or not max(22, config.depth) <= depth <= MAX_SEARCH_DEPTH
+    if (type(depth) is not int or not 22 <= depth <= MAX_SEARCH_DEPTH
             or config.tie_break != agent.tie_break or config.max_quiescence_depth != agent.max_quiescence_depth
             or not getattr(agent.evaluator, "weights", None) or settings != book_settings(agent, depth)):
-        return None
-    # The book was searched without a move limit. Even a full tactical line
-    # must end before the session's limit can affect the result.
-    if config.remaining_game_moves is not None and config.remaining_game_moves <= depth + config.max_quiescence_depth:
         return None
     entries = book.get("entries")
     if not isinstance(entries, dict):
         return None
     hit = read_entry(entries, board, player)
-    return (*hit, depth) if hit else None
+    if hit is None:
+        return None
+    # An entry can be searched deeper than the rest of the book.
+    depth = entries[position_key(board, player)].get("depth", depth)
+    if type(depth) is not int or not settings["depth"] <= depth <= MAX_SEARCH_DEPTH:
+        return None
+    # A clocked search rarely gets as deep as the book, whatever depth it asks for.
+    if config.time_budget_ms is None and config.depth > depth:
+        return None
+    # The book was searched without a move limit. Even a full tactical line
+    # must end before the session's limit can affect the result.
+    if config.remaining_game_moves is not None and config.remaining_game_moves <= depth + config.max_quiescence_depth:
+        return None
+    return (*hit, depth)

@@ -74,6 +74,40 @@ def _search(position, config):
     return label, position_key(board, player), result, elapsed
 
 
+def _deepen(position, entry, floor, budget_ms):
+    """Search two plies deeper at a time on the kept table. Return the last finished depth."""
+    label, board, player = position
+    deadline = perf_counter() + budget_ms / 1000
+    depth = entry.get("depth", floor)
+    while depth + 2 <= MAX_SEARCH_DEPTH:
+        left = int((deadline - perf_counter()) * 1000)
+        if left < 1:
+            break
+        _, _, result, _ = _search(position, AgentConfig(depth=depth + 2, time_budget_ms=left))
+        if result.timed_out or result.completed_depth != depth + 2:
+            break
+        depth += 2
+        entry = {"move": result.move.to_notation(), "score": result.score, "depth": depth}
+    return label, position_key(board, player), entry
+
+
+def deepen_book(path, book, positions, budget_ms, pool):
+    """Shallowest entries first, so an interrupted run leaves an even book."""
+    entries, floor = book["entries"], book["settings"]["depth"]
+    known = [(entries[position_key(*item[1:])], item) for item in positions if read_entry(entries, *item[1:])]
+    known.sort(key=lambda pair: pair[0].get("depth", floor))
+    if pool is None:
+        done = (_deepen(item, entry, floor, budget_ms) for entry, item in known)
+    else:
+        done = (future.result() for future in as_completed(
+            [pool.submit(_deepen, item, entry, floor, budget_ms) for entry, item in known]))
+    for label, key, entry in done:
+        print(f"{label:<32} depth {entry.get('depth', floor)}", flush=True)
+        if entry != entries[key]:
+            entries[key] = entry
+            write_book(path, book)
+
+
 def finished_searches(positions, entries, config, pool):
     pending = (item for item in positions if not read_entry(entries, item[1], item[2]))
     if pool is None:
@@ -102,6 +136,8 @@ def main():
     coverage.add_argument("--extend-black", action="store_true",
                           help="Also cover Black's second turn after every reply to its book opening")
     parser.add_argument("--output", type=Path, default=BOOK_PATH)
+    parser.add_argument("--deepen", action="store_true",
+                        help="Search the finished book in --output deeper, for --budget-ms per position")
     parser.add_argument("--resume", action="store_true", help="Reuse completed searches with matching settings")
     args = parser.parse_args()
     if not 1 <= args.budget_ms <= 2**31 - 1:
@@ -112,8 +148,13 @@ def main():
     agent = get_agent(AGENT_ID)
     settings = book_settings(agent, args.depth)
     book = {"settings": settings, "entries": {}}
-    if args.resume and args.output.exists():
-        book = json.loads(args.output.read_text(encoding="utf-8"))
+    if args.deepen and not args.output.exists():
+        parser.error("--deepen needs a finished book in --output.")
+    if args.resume or args.deepen:
+        if args.output.exists():
+            book = json.loads(args.output.read_text(encoding="utf-8"))
+        if args.deepen and isinstance(book, dict) and isinstance(book.get("settings"), dict):
+            settings = book_settings(agent, book["settings"].get("depth"))
         if not isinstance(book, dict) or book.get("settings") != settings or not isinstance(book.get("entries"), dict):
             parser.error("Output does not match this preset and depth. Choose a new --output.")
     entries = book["entries"]
@@ -128,6 +169,10 @@ def main():
         initializer=_start_worker, initargs=(args.jobs,),
     )
     with executor as pool:
+        if args.deepen:
+            positions = list(opening_positions(continuations=entries if book.get("covered_plies", 0) >= 3 else None))
+            deepen_book(args.output, book, positions, args.budget_ms, pool)
+            return
         for positions in phases:
             for label, key, result, elapsed in finished_searches(positions, entries, config, pool):
                 print(f"{label:<32} depth {result.completed_depth} in {elapsed:.2f}s "

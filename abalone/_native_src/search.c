@@ -281,9 +281,10 @@ configured_root_worker_count(void)
     return configured > 0 ? configured : 0;
 }
 
-/* The Wasm build preallocates four pthreads, and growing the pool from a worker can stall. */
+/* The Wasm build preallocates this many pthreads, and growing the pool from a worker can stall.
+ * Keep the cap equal to POOL_SIZE in scripts/build_wasm.py. */
 #ifdef __EMSCRIPTEN__
-#define ROOT_WORKER_DEFAULT_CAP 4
+#define ROOT_WORKER_DEFAULT_CAP 15
 #else
 #define ROOT_WORKER_DEFAULT_CAP 32
 #endif
@@ -643,7 +644,7 @@ typedef struct {
 #define SHARED_TT_ENTRIES ((size_t) ABALONE_TT_MAX_ENTRIES)
 #define SHARED_TT_WAYS (SHARED_TT_ENTRIES < 4U ? SHARED_TT_ENTRIES : 4U)
 /* One search thread uses the same table with a smaller working set (24 MiB
- * native, 12 MiB in the browser). */
+ * native, 12 MiB in the single-threaded browser build). */
 #define SOLO_TT_ENTRIES (SHARED_TT_ENTRIES < (1U << 20) ? SHARED_TT_ENTRIES : (size_t) (1U << 20))
 /* Depth an entry loses per later search when the bucket needs a victim. */
 #define SHARED_TT_AGE 2
@@ -847,11 +848,13 @@ ctx_tt_store(SearchContext *ctx, uint64_t key, int depth, double value, uint8_t 
     return tt_store(&ctx->tt, key, depth, value, flag, move);
 }
 
+volatile int32_t g_cancel_search;
+
 /* Checks whether the active search deadline has been reached. */
 static int
 deadline_reached(const SearchContext *ctx)
 {
-    return search_signal_set(ctx->stop_signal) ||
+    return search_signal_set(ctx->stop_signal) || search_signal_set(&g_cancel_search) ||
         (ctx->deadline_at >= 0.0 && monotonic_seconds() >= ctx->deadline_at);
 }
 
@@ -2962,6 +2965,7 @@ search_weighted_native_single_threaded_fast(
                                   ctx, &total_nodes, &best_index, &score);
 #ifndef ABALONE_SINGLE_THREADED
         if (status == DEPTH_SETTLED || (status == 1 && share != NULL &&
+                !search_signal_set(&g_cancel_search) &&
                 (deadline_at < 0.0 || monotonic_seconds() < deadline_at))) {
             /* Interrupted only because a helper finished this depth: go take its result. */
             ctx->deadline_polls = 0;

@@ -95,7 +95,7 @@ python run.py cli --mode hva --human-side black --white-ai tournament-belgian-3 
 
 The other layout names are `standard` and `german_daisy`. For local analysis in the Post Mortem adapter, use `python run.py postmortem --model tournament-belgian-3 --depth 25 --time-limit 5`. In the browser, choose **Human vs AI**, select **Tournament: Belgian Daisy 3**, set the AI depth to **25** and its time per turn to **5** seconds.
 
-The preset default stays at 11, and the highest depth you can ask for is 30. A depth of 25 with a clock is an upper bound on live search. Removing the clock can make a high depth impractical. The browser and CLI show the depth the engine actually completed. They reserve 100 ms of the per-turn limit for applying the move and subtract any elapsed turn time. The direct benchmarks give the entire stated budget to search.
+The preset default stays at 11, and the highest depth you can ask for is 60. No search gets there, so with a clock it means as deep as the time allows. A depth of 25 with a clock is an upper bound on live search. Removing the clock can make a high depth impractical. The browser and CLI show the depth the engine actually completed. They reserve 100 ms of the per-turn limit for applying the move and subtract any elapsed turn time. The direct benchmarks give the entire stated budget to search.
 
 ## What changed
 
@@ -186,7 +186,7 @@ The book also answers searches that ask for depth 26 to 30, which the depth-25 b
 | Belgian Daisy | `3:i9f6` | 52 | 84.43 s |
 | German Daisy | `2:g7e7` | 80 | 45.39 s |
 
-The book stores the exact side to move, scores and board. A lookup checks the agent, weights, network fingerprint, tie break, quiescence settings, requested depth and legality. An approaching game limit, a repeated move to avoid, a seeded opening or an analysis request for root alternatives skips the book. The human-play clients use it automatically for compatible searches. AI matches and direct engine timing bypass it.
+The book stores the exact side to move, scores and board. A lookup checks the agent, weights, network fingerprint, tie break, quiescence settings and legality. A search with a clock can use an entry whatever depth it asks for. A search without one only uses entries that are at least as deep as the request. An approaching game limit, a repeated move to avoid, a seeded opening or an analysis request for root alternatives skips the book. The human-play clients use it automatically for compatible searches. AI matches and direct engine timing bypass it.
 
 A book entry reports the **offline** completed depth and zero live search nodes. It can exceed the requested depth. Missing, stale or malformed entries fall back to the usual move selection.
 
@@ -196,15 +196,17 @@ Build the published positions with
 python scripts/build_opening_book.py --depth 30 --budget-ms 1200000 --jobs 4 --extend-black --output build/opening-book.json
 ```
 
-To continue after a timeout, repeat with `--resume` and a larger budget. Leave out `--extend-black` to skip Black's second turn. Use `--roots-only` for a quick run. With `--jobs 4` four positions share the available CPU threads. Positions are saved individually and only after a complete search at the requested depth. Parallel runs can choose different legal moves. The game reads `abalone/static/opening-book.json`.
+To continue after a timeout, repeat with `--resume` and a larger budget. Leave out `--extend-black` to skip Black's second turn. Use `--roots-only` for a quick run. With `--jobs 4` four positions share the available CPU threads. Positions are saved individually and only after a complete search at the requested depth. Parallel runs can choose different legal moves. `--deepen` takes a finished book and searches each position further, two plies at a time and shallowest first, with `--budget-ms` per position. An entry searched past the common depth stores its own `depth`. The game reads `abalone/static/opening-book.json`.
 
 ## Thinking during a human turn
 
-During a visible, timed **Human vs AI** game, the browser can use one separate single-threaded worker for up to 15 seconds on the human turn. It predicts a move, searches the response and can try a second prediction if the first response finishes. Clear **Let the AI think during my turn** to disable it.
+During a visible, timed **Human vs AI** game, the browser thinks for up to 30 seconds on the human turn. It first gives every legal human move a 4 ms look at the answer. The worse a move is for the AI, the likelier the human is to play it. Each answer then gets time in proportion to that chance, two plies deeper at a time. Clear **Let the AI think during my turn** to disable it.
 
-A full-depth hit can play immediately. On an interrupted hit, the engine still gets its normal turn. The saved iteration is used only if the foreground search times out at a lower depth. A different position, score, side, agent, remaining move count, depth or repeat restriction invalidates the prediction. Pause, undo, reset, configuration changes, resignation and hiding the page cancel background work. The history labels book and pondered moves separately.
+With shared memory this runs on the same engine and threads as the real search, so the next search starts from a table that already holds the answers. A flag in shared memory ends the search when the human moves, which takes about a millisecond. Without shared memory, a separate single-threaded worker does the same for up to 15 seconds.
 
-The tests exercise correct and incorrect predictions, interrupted searches and cancellation using the local browser worker protocol. The frequency of correct predictions against actual human players remains unknown.
+An answer is played at once if it finished the requested depth, or if it already had as much time as a whole turn. Otherwise the engine takes its normal turn, and the prepared answer is used only if it is deeper. A different position, score, side, agent, remaining move count, depth or repeat restriction invalidates the prediction. Pause, undo, reset, configuration changes, resignation and hiding the page stop the background work. The history labels book and pondered moves separately.
+
+The tests cover prepared and unprepared moves, interrupted searches and cancellation with both engines. How often the likely moves are right against actual human players remains unknown.
 
 ## Verification at the stopping point
 
@@ -221,4 +223,3 @@ Emscripten reported two nonfatal warnings during the final build. The installed 
 1. **Repeat the speed tests on more positions.** Run the final binaries at both three and five seconds on the 96 extra positions sampled from the timed matches, followed by tactical endgames. Break out the median, the slowest 10% and the proportion reaching 20 and 25 on each layout. Include both browser engines on a laptop or phone. Single-threaded Belgian Daisy is the clearest weak spot in the current timing data.
 2. **Check strength at the target clock.** Play color-swapped one- to five-second games against the baseline and several other presets. Give both engines the same updated weights in a second run to isolate the search policy. Check captures and time tiebreaks separately. Short-clock wins are encouraging, but cannot prove that more selective search is harmless on every tactical position.
 3. **Fit at the new playing depth.** The second training set had median depth 13. Collect fresh depth-20–25 examples using the saved-game option above. Try a feature that distinguishes a marble in immediate ejection danger from a safe edge marble. Compare the cost per evaluated position and require a win in independent games before adopting it. Rebuild the book after any weight change.
-4. **Measure the value of thinking during human turns.** Track the first and second predictions separately and measure time saved on a hit. Compare the current depth-six guess with deeper guesses under the same 250 ms prediction budget. Retain the ability to disable pondering and the normal foreground budget on a miss.
