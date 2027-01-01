@@ -1326,7 +1326,7 @@ find_settled_node(SearchContext *ctx, int ply)
  * within 0.11 marbles (one standard deviation). */
 #define PROBCUT_MIN_DEPTH 8
 #define PROBCUT_PLIES 6
-#define PROBCUT_MARGIN 0.15
+#define PROBCUT_MARGIN 0.10
 
 /* Recursively searches the game tree with alpha-beta pruning and TT support. */
 /* Frontier margins are fractions of the marble weight per ply, so they follow each preset's

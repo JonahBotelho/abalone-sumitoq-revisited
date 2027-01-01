@@ -35,7 +35,7 @@ int8_t g_deep_lmr_reductions[LMR_DEPTHS][LMR_MOVES];
 SearchParams g_search_params = {1.75, 3, 1, 2, 0, 6, 0.30, 3, 0.25, 6, 10.0, 2.0, 5};
 /* Deep clocked searches reduce late moves earlier and scale the null-move
  * reduction with depth. The full quiescence budget stays in force. */
-const SearchParams g_deep_params = {1.25, 2, 2, 2, 4, 7, 0.25, 4, 0.20, 6, 7.0, 1.5, 4};
+const SearchParams g_deep_params = {1.25, 2, 2, 3, 4, 7, 0.25, 4, 0.20, 6, 7.0, 1.5, 4};
 
 /* With the default divisor no table entry sits within 4e-5 of a rounding edge, far above any
  * libm difference, so native and Wasm agree. Call only between searches. */
