@@ -26,7 +26,20 @@ class BenchmarkStatsTests(unittest.TestCase):
         self.assertEqual(result["score"], 0.5)
         self.assertEqual(result["elo"], 0)
         self.assertEqual(result["score_ci97.5"], [0.0, 1.0])
+        self.assertEqual(result["score_ci95"], [0.0, 1.0])
+        self.assertEqual(result["baseline_budget_ms"], 1000)
         self.assertEqual(result["candidate"]["nodes_per_second"], 3500)
+
+    def test_both_clocks_must_match_even_for_legacy_rows(self):
+        rows = [game("native", side, seed, 0) for seed in range(2) for side in (1, 2)]
+        rows[0]["baseline_budget_ms"] = 1000
+        self.assertEqual(stats.games(rows)["elo_ci95"], [0, 0])
+        rows[0]["baseline_budget_ms"] = 5000
+        with self.assertRaisesRegex(ValueError, "clock"):
+            stats.games(rows)
+        for row in rows:
+            row["baseline_budget_ms"] = 5000
+        self.assertEqual(stats.games(rows)["baseline_budget_ms"], 5000)
 
     def test_incomplete_or_mismatched_games_are_rejected(self):
         black, white = [game("native", side, 7, 0) for side in (1, 2)]

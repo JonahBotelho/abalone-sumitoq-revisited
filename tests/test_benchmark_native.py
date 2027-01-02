@@ -1,6 +1,6 @@
 """Small deterministic checks for cross-build measurements."""
 
-from contextlib import redirect_stderr
+from contextlib import contextmanager, redirect_stderr
 import io
 from pathlib import Path
 import shutil
@@ -63,8 +63,44 @@ class BenchmarkTests(unittest.TestCase):
         for engine in engines:
             self.assertEqual(len(engine.calls), 5)
         for row in rows:
+            self.assertEqual(row["baseline_budget_ms"], row["budget_ms"])
             self.assertEqual(len(row["move_ms"]), len(row["moves"]))
             self.assertAlmostEqual(sum(row["move_ms"]), row["baseline_ms"] + row["candidate_ms"])
+
+    def test_asymmetric_clocks_follow_build_across_color_swap(self):
+        args = SimpleNamespace(preset="tournament-belgian-3", opening_plies=3, max_moves=5,
+                               depth=60, budget_ms=1000, baseline_budget_ms=5000, wasm=None,
+                               engine="new", baseline="old", weights=None, baseline_weights=None,
+                               layouts=["standard"], seed=7001, pairs=1)
+        calls = []
+
+        @contextmanager
+        def player(args, directory, weights, *, budget_ms=None):
+            budget = args.budget_ms if budget_ms is None else budget_ms
+
+            def play(board, side, remaining, avoid):
+                calls.append((directory, side, budget))
+                return bench.timed_turn(board, side, args.preset, 1, remaining, budget, weights, avoid)
+
+            yield play
+
+        with patch.object(bench, "match_player", player), redirect_stderr(io.StringIO()):
+            rows = list(bench.matches(args))
+        self.assertEqual(calls[2:], [
+            ("old", WHITE, 5000), ("new", BLACK, 1000),
+            ("new", WHITE, 1000), ("old", BLACK, 5000),
+        ])
+        self.assertEqual([(r["baseline_budget_ms"], r["budget_ms"]) for r in rows],
+                         [(5000, 1000), (5000, 1000)])
+
+    def test_native_match_passes_override_to_worker(self):
+        args = SimpleNamespace(preset="tournament-belgian-3", depth=60, budget_ms=1000, wasm=None)
+        board = Board()
+        with patch.object(bench, "ProcessPoolExecutor") as pool:
+            with bench.match_player(args, Path("old"), None, budget_ms=5000) as play:
+                play(board, BLACK, 117, None)
+            pool.return_value.__enter__.return_value.submit.assert_called_once_with(
+                bench.timed_turn, board, BLACK, args.preset, 60, 117, 5000, None, None)
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is required")
     def test_wasm_match_keeps_workers_alive_and_honors_repeat_exclusion(self):
@@ -73,8 +109,10 @@ class BenchmarkTests(unittest.TestCase):
         board.setup_layout("standard")
         for mode in ("mt", "st"):
             args = SimpleNamespace(preset="tournament-belgian-3", depth=2, budget_ms=1000, wasm=mode)
-            with self.subTest(mode=mode), bench.match_player(args, directory, None) as play:
+            with (self.subTest(mode=mode), patch.object(bench, "wasm_case", wraps=bench.wasm_case) as case,
+                  bench.match_player(args, directory, None, budget_ms=5000) as play):
                 first = play(board, BLACK, 80, None)
+                self.assertEqual(case.call_args.args[5], 5000)
                 restricted = play(board, BLACK, 80, first["move"])
                 self.assertTrue(restricted["avoidance_applied"])
                 self.assertNotEqual(restricted["move"], first["move"])

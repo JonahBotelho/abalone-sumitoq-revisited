@@ -389,14 +389,16 @@ def timed_turn(board, player, preset, depth, remaining, budget, weights, avoid):
 
 
 @contextmanager
-def match_player(args, directory, weights):
+def match_player(args, directory, weights, *, budget_ms=None):
     """Each build keeps its own engine and worker pool for the entire batch."""
+    if budget_ms is None:
+        budget_ms = args.budget_ms
     if not args.wasm:
         with ProcessPoolExecutor(max_workers=1, mp_context=multiprocessing.get_context("spawn"),
                                  initializer=load_engine, initargs=(directory,)) as pool:
             def native_turn(board, side, remaining, avoid):
                 return pool.submit(timed_turn, board, side, args.preset, args.depth,
-                                   remaining, args.budget_ms, weights, avoid).result()
+                                   remaining, budget_ms, weights, avoid).result()
 
             yield native_turn
         return
@@ -405,7 +407,7 @@ def match_player(args, directory, weights):
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as process:
         def wasm_turn(board, side, remaining, avoid):
             case = wasm_case(board, side, args.preset, min(remaining, args.depth),
-                             remaining, args.budget_ms, weights, avoid)
+                             remaining, budget_ms, weights, avoid)
             print(json.dumps(case), file=process.stdin, flush=True)
             line = process.stdout.readline()
             if not line:
@@ -425,6 +427,11 @@ def match_player(args, directory, weights):
                 raise
         if process.returncode:
             raise subprocess.CalledProcessError(process.returncode, command)
+
+
+def baseline_budget(args):
+    budget = getattr(args, "baseline_budget_ms", None)
+    return args.budget_ms if budget is None else budget
 
 
 def play_pair(args, players, layout, seed):
@@ -472,6 +479,7 @@ def play_pair(args, players, layout, seed):
         yield {
             "layout": layout, "seed": seed, "candidate_side": candidate,
             "runtime": args.wasm or "native", "budget_ms": args.budget_ms, "preset": args.preset,
+            "baseline_budget_ms": baseline_budget(args),
             "depth_cap": args.depth, "max_moves": args.max_moves,
             "opening": opening, "moves": moves,
             "move_ms": elapsed, "baseline_nodes": nodes[0], "candidate_nodes": nodes[1],
@@ -485,7 +493,8 @@ def matches(args):
     from abalone.game.board import BLACK, Board
 
     totals = {layout: [0, 0, 0] for layout in args.layouts}
-    with (match_player(args, args.baseline, read_weights(args.baseline_weights)) as baseline,
+    with (match_player(args, args.baseline, read_weights(args.baseline_weights),
+                       budget_ms=baseline_budget(args)) as baseline,
           match_player(args, args.engine, read_weights(args.weights)) as candidate):
         # Start both pools and warm the JIT before the first scored move.
         warmup = Board()
@@ -521,6 +530,7 @@ def main():
     pairs.add_argument("--batches", type=int, default=2)
     match = commands.add_parser("match", help="Play both colors against a separate native or Wasm build")
     match.add_argument("--baseline", type=Path, required=True)
+    match.add_argument("--baseline-budget-ms", type=int, help="Baseline time per move (defaults to --budget-ms)")
     match.add_argument("--seed", type=int, default=5401)
     match.add_argument("--opening-plies", type=int, choices=range(1, 4), default=3)
     match.add_argument("--depth", type=int, default=25)
@@ -560,6 +570,8 @@ def main():
         parser.error("--budget-ms must be non-negative and fit in a signed 32-bit integer")
     if args.command == "match" and (args.max_moves <= args.opening_plies or args.depth < 1 or args.budget_ms < 1):
         parser.error("Use a positive depth and budget and leave moves after the opening")
+    if args.command == "match" and not 1 <= baseline_budget(args) <= 2**31 - 1:
+        parser.error("--baseline-budget-ms must be positive and fit in a signed 32-bit integer")
     if args.command in ("time", "paired") and args.max_moves is not None and args.max_moves <= int(args.reply):
         parser.error("--max-moves must leave at least one ply to search")
     if args.command == "compare":

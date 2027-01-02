@@ -890,6 +890,22 @@ terminal_value(const BoardState *board, int root_player, int depth_remaining, do
     return 0;
 }
 
+/* At the move limit the capture lead decides the game, and only a six-capture win counts for more.
+ * The evaluation still ranks positions with the same result. */
+static double
+limit_value(const BoardState *board, int root_player, int to_move, SearchContext *ctx)
+{
+    int opponent = root_player == BLACK ? WHITE : BLACK;
+    int lead = board->scores[root_player] - board->scores[opponent];
+    double value;
+    if (terminal_value(board, root_player, 0, &value)) {
+        return value;
+    }
+    value = evaluate_cached(board, root_player, ctx, to_move == root_player);
+    value = fmax(-TERMINAL_SCORE / 8, fmin(TERMINAL_SCORE / 8, value));
+    return lead == 0 ? value : value + (lead > 0 ? TERMINAL_SCORE / 2 : -TERMINAL_SCORE / 2);
+}
+
 /* For a legal push only the first and last opposing cells change. Friendly
  * changes, including broadside moves, are precomputed in the catalog. */
 static inline void
@@ -1122,7 +1138,8 @@ quiescence_native(
         return 0;
     }
 
-    stand_pat = evaluate_cached(board, root_player, ctx, to_move == root_player);
+    stand_pat = remaining_game_moves == 0 ? limit_value(board, root_player, to_move, ctx)
+        : evaluate_cached(board, root_player, ctx, to_move == root_player);
     if (remaining_depth <= 0 || board_terminal(board) || remaining_game_moves == 0) {
         if (!ctx->fast_pruning && !ctx_tt_store(ctx, key, remaining_depth, stand_pat, EXACT, &g_move_catalog[0].move)) {
             return -1;
@@ -1425,7 +1442,7 @@ minimax_native(
     initial_alpha = alpha;
     initial_beta = beta;
     if (remaining_game_moves == 0) {
-        *out_value = evaluate_cached(board, root_player, ctx, to_move == root_player);
+        *out_value = limit_value(board, root_player, to_move, ctx);
         if (out_flag != NULL) {
             *out_flag = EXACT;
         }

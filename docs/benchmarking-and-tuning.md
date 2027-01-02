@@ -196,6 +196,12 @@ python scripts/benchmark_native.py --engine . --workers 11 match --baseline buil
 
 Each layout receives 32 pairs for 192 games in total. The seed reproduces the starts. Timed searches can finish at different depths and choose different moves as thread scheduling varies.
 
+Use `--baseline-budget-ms` to give the baseline a different clock. It defaults to `--budget-ms`, which always controls the candidate. The budgets follow the builds across color swaps. For a 402-game run across all three layouts with a one-second candidate and a five-second baseline, use a fresh starting seed.
+
+```bash
+python scripts/benchmark_native.py --engine . --workers 1 match --baseline build/before --preset tournament-belgian-3 --depth 60 --budget-ms 1000 --baseline-budget-ms 5000 --max-moves 120 --seed 17001 --opening-plies 3 --pairs 67 --output build/confirmation.jsonl
+```
+
 For Wasm matches, point both directories at the bundles and select `--wasm mt`, `--wasm st` or `--wasm scalar`. The same Python driver generates the openings, excludes repeats and validates the moves. Two persistent Node processes run the searches. Each JSONL row includes per-move timings, total nodes and depths. Search timing excludes communication with Node.
 
 ```bash
@@ -214,7 +220,7 @@ python scripts/benchmark_stats.py games build/games.jsonl
 
 For fixed depth the tool averages log speedups by layout and ply, then resamples positions within each layout to estimate a 95% interval. The fixture uses one position per layout and ply. On other corpora, distinct boards at the same layout and ply count as one group.
 
-For games you can pass multiple files covering the same builds and limits. Include every runtime and both colors for each opening. The tool reports scores and Elo with 97.5% intervals, resampling complete openings within each layout so that repeated colors and runtimes stay together. It also reports which side used less time on drawn games. Small batches give imprecise estimates.
+For games you can pass multiple files covering the same builds, clocks and limits. Older files without `baseline_budget_ms` count as equal-clock games. Include every runtime and both colors for each opening. The tool reports scores and Elo with 95% and 97.5% intervals, resampling complete openings within each layout so that repeated colors and runtimes stay together. It also reports which side used less time on drawn games. Small batches give imprecise estimates.
 
 ### Fitting a candidate locally
 

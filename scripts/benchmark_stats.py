@@ -82,7 +82,8 @@ def games(rows):
     openings = {}
     runtimes = {row["runtime"] for row in rows}
     expected = {(runtime, color) for runtime in runtimes for color in (1, 2)}
-    settings = {(r["preset"], r["budget_ms"], r.get("depth_cap"), r.get("max_moves")) for r in rows}
+    settings = {(r["preset"], r["budget_ms"], r.get("baseline_budget_ms", r["budget_ms"]),
+                 r.get("depth_cap"), r.get("max_moves")) for r in rows}
     if len(settings) != 1:
         raise ValueError("Combine only games with the same preset, clock and limits")
     wins = draws = clock_wins = clock_losses = 0
@@ -105,13 +106,18 @@ def games(rows):
     if any(group != expected for group in seen.values()):
         raise ValueError("Missing runtime or reversed color for an opening")
     score = (wins + 0.5 * draws) / len(rows)
-    bounds = interval(clusters, 0.975)
+    _, candidate_budget, baseline_budget, _, _ = settings.pop()
     result = {
+        "candidate_budget_ms": candidate_budget, "baseline_budget_ms": baseline_budget,
         "games": len(rows), "openings": len(clusters), "wdl": [wins, draws, len(rows) - wins - draws],
-        "score": score, "score_ci97.5": bounds, "elo": elo(score),
-        "elo_ci97.5": [elo(p) for p in bounds] if bounds else None,
+        "score": score, "elo": elo(score),
         "draw_clock_wins_losses": [clock_wins, clock_losses],
     }
+    for confidence in (0.95, 0.975):
+        bounds = interval(clusters, confidence)
+        suffix = f"ci{100 * confidence:g}"
+        result["score_" + suffix] = bounds
+        result["elo_" + suffix] = [elo(p) for p in bounds] if bounds else None
     for engine in ("baseline", "candidate"):
         result[engine] = {
             "mean_depth": mean(d for r in rows for d in r[engine + "_depths"]),
